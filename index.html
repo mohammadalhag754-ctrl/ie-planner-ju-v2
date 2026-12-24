@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="مخطط تفاعلي باللغة العربية لطلاب الهندسة الصناعية في الجامعة الأردنية (165 ساعة معتمدة) يدعم خطتي 2019 و2024/2025 مع محرك اقتراح الجدول والشجرة التفاعلية." />
+  <meta name="theme-color" content="#237E9B" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="مخطط الصناعية" />
+  <title>مخطط الهندسة الصناعية — الجامعة الأردنية</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icons/logo.png" />
+  <link rel="apple-touch-icon" href="./icons/logo.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (function () {
+      try {
+        document.documentElement.setAttribute('data-theme', 'light');
+        localStorage.setItem('ie_ju_theme', 'light');
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">انتقل إلى المحتوى الرئيسي</a>
+
+  <!-- Top App Header -->
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <img src="./icons/logo.png" alt="شعار مخطط الهندسة الصناعية" class="brand-logo" width="48" height="48" />
+        <div class="brand-text">
+          <h1 class="brand-title">مخطط الهندسة الصناعية</h1>
+          <p class="brand-sub">الجامعة الأردنية · <span id="header-total-credits">165</span> ساعة معتمدة</p>
+        </div>
+      </div>
+
+      <div class="header-status" aria-label="ملخص سريع">
+        <span class="pill-stat" id="header-plan-badge" title="الخطة الدراسية النشطة">خطة 2024/2025</span>
+        <span class="pill-stat pill-accent" id="header-progress-badge" title="الساعات المنجزة من أصل 165">0 / 165 ساعة</span>
+        <span class="pill-stat pill-transfer hidden" id="header-transfer-badge">وضع المحوّلين</span>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" class="icon-btn hidden" id="btn-install-pwa" title="تثبيت التطبيق على الشاشة الرئيسية" aria-label="تثبيت التطبيق">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>
+          </svg>
+          <span class="btn-label-desktop">تثبيت</span>
+        </button>
+
+        <button type="button" class="icon-btn" id="btn-data-menu" title="حفظ وتصدير واستيراد" aria-haspopup="dialog" aria-controls="data-dialog">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+            <polyline points="17 21 17 13 7 13 7 21"/>
+            <polyline points="7 3 7 8 15 8"/>
+          </svg>
+          <span class="btn-label-desktop">خطتي</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Desktop Tabs (4 balanced tabs) -->
+    <nav class="desktop-nav" aria-label="التنقل الرئيسي">
+      <div class="nav-tabs" role="tablist">
+        <button type="button" class="nav-tab active" role="tab" aria-selected="true" aria-controls="panel-setup" data-tab="setup" id="tab-setup">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>الإعداد الأولي</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" aria-controls="panel-courses" data-tab="courses" id="tab-courses">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <span>موادي المنجزة</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" aria-controls="panel-planner" data-tab="planner" id="tab-planner">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <span>الجدول المقترح</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" aria-controls="panel-tree" data-tab="tree" id="tab-tree">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          <span>الشجرة التفاعلية</span>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <!-- Main Workspace -->
+  <main id="main-content" class="app-main">
+    <!-- TAB 1: SETUP -->
+    <section id="panel-setup" class="tab-panel active" role="tabpanel" aria-labelledby="tab-setup"></section>
+
+    <!-- TAB 2: COURSES -->
+    <section id="panel-courses" class="tab-panel" role="tabpanel" aria-labelledby="tab-courses" hidden></section>
+
+    <!-- TAB 3: PLANNER -->
+    <section id="panel-planner" class="tab-panel" role="tabpanel" aria-labelledby="tab-planner" hidden></section>
+
+    <!-- TAB 4: INTERACTIVE TREE -->
+    <section id="panel-tree" class="tab-panel" role="tabpanel" aria-labelledby="tab-tree" hidden></section>
+  </main>
+
+  <!-- Mobile Bottom Navigation (4 equal tabs: الإعداد، موادي، الجدول، الشجرة) -->
+  <nav class="mobile-nav" aria-label="التنقل السريع على الجوال">
+    <button type="button" class="mobile-tab active" data-tab="setup" aria-current="page">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>الإعداد</span>
+    </button>
+    <button type="button" class="mobile-tab" data-tab="courses">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>موادي</span>
+    </button>
+    <button type="button" class="mobile-tab" data-tab="planner">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      <span>الجدول</span>
+    </button>
+    <button type="button" class="mobile-tab" data-tab="tree">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+      <span>الشجرة</span>
+    </button>
+  </nav>
+
+  <!-- Data Management Dialog (Export / Import / Reset) -->
+  <dialog id="data-dialog" class="app-dialog" aria-labelledby="data-dialog-title">
+    <div class="dialog-header">
+      <h2 id="data-dialog-title">إدارة وحفظ خطتي الدراسية</h2>
+      <button type="button" class="dialog-close" data-close-dialog aria-label="إغلاق">×</button>
+    </div>
+    <div class="dialog-body">
+      <p class="muted-text">يُحفظ كل تعديل تلقائياً في متصفحك (<code>localStorage</code>). يمكنك أيضاً تصدير نسخة احتياطية كملف JSON أو استيرادها على جهاز آخر.</p>
+
+      <div class="dialog-summary" id="dialog-save-summary"></div>
+
+      <div class="dialog-actions-stack">
+        <button type="button" class="btn btn-primary btn-block" id="btn-export-json">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          تصدير خطتي (ملف JSON)
+        </button>
+
+        <label class="btn btn-secondary btn-block file-btn" for="input-import-json">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          استيراد خطة محفوظة (JSON)
+          <input type="file" id="input-import-json" accept="application/json,.json" hidden />
+        </label>
+
+        <hr class="divider" />
+
+        <button type="button" class="btn btn-danger-outline btn-block" id="btn-open-reset-confirm">
+          مسح جميع البيانات والبدء من جديد
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Confirm Reset Dialog -->
+  <dialog id="confirm-dialog" class="app-dialog app-dialog-sm" aria-labelledby="confirm-dialog-title">
+    <div class="dialog-header">
+      <h2 id="confirm-dialog-title">تأكيد إعادة الضبط</h2>
+      <button type="button" class="dialog-close" data-close-dialog aria-label="إغلاق">×</button>
+    </div>
+    <div class="dialog-body">
+      <p id="confirm-dialog-message">هل أنت متأكد من مسح جميع المواد المنجزة والإعدادات والجدول الحالي؟ لا يمكن التراجع عن هذا الإجراء إلا إذا صدّرت نسخة احتياطية.</p>
+      <div class="dialog-footer-row">
+        <button type="button" class="btn btn-ghost" data-close-dialog>إلغاء</button>
+        <button type="button" class="btn btn-danger" id="btn-confirm-action">تأكيد المسح</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Course Detail Dialog (used on Mobile & quick inspect) -->
+  <dialog id="course-dialog" class="app-dialog" aria-labelledby="course-dialog-title">
+    <div class="dialog-header">
+      <h2 id="course-dialog-title">تفاصيل المادة</h2>
+      <button type="button" class="dialog-close" data-close-dialog aria-label="إغلاق">×</button>
+    </div>
+    <div class="dialog-body" id="course-dialog-body"></div>
+  </dialog>
+
+  <!-- Toast notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Fallback data (for file:// open without HTTP server) -->
+  <script src="./data/fallback-data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

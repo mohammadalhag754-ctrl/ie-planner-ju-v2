@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A1E23"/>
+      <stop offset="100%" stop-color="#143A45"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3BA5C7"/>
+      <stop offset="100%" stop-color="#237E9B"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="40" fill="url(#bg)"/>
+  <g transform="translate(96 96)">
+    <!-- Subtle gear outer ring -->
+    <path d="M-12-68 L12-68 L16-54 L28-49 L40-57 L57-40 L49-28 L54-16 L68-12 L68 12 L54 16 L49 28 L57 40 L40 57 L28 49 L16 54 L12 68 L-12 68 L-16 54 L-28 49 L-40 57 L-57 40 L-49 28 L-54 16 L-68 12 L-68-12 L-54-16 L-49-28 L-57-40 L-40-57 L-28-49 L-16-54 Z" fill="none" stroke="url(#accent)" stroke-width="5" stroke-linejoin="round" opacity="0.88"/>
+    <circle r="38" fill="#0F2A32" stroke="#D4E6E8" stroke-width="3" opacity="0.95"/>
+    <!-- Directed tree / schedule nodes -->
+    <line x1="-18" y1="-12" x2="18" y2="-12" stroke="#3BA5C7" stroke-width="4" stroke-linecap="round"/>
+    <line x1="-18" y1="-12" x2="0" y2="16" stroke="#3BA5C7" stroke-width="4" stroke-linecap="round"/>
+    <line x1="18" y1="-12" x2="0" y2="16" stroke="#D4E6E8" stroke-width="3.5" stroke-linecap="round"/>
+    <circle cx="-18" cy="-12" r="7.5" fill="#EFE8DD"/>
+    <circle cx="18" cy="-12" r="7.5" fill="#3BA5C7"/>
+    <circle cx="0" cy="16" r="8.5" fill="#237E9B" stroke="#EFE8DD" stroke-width="3"/>
+  </g>
+</svg>

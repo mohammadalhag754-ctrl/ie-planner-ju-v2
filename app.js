@@ -1,0 +1,3443 @@
+/* ==========================================================================
+   مخطط الهندسة الصناعية — الجامعة الأردنية (165 ساعة معتمدة)
+   Vanilla ES6+ RTL App | Zero dependencies | Offline-ready PWA
+   ========================================================================== */
+
+(function () {
+  'use strict';
+
+  // ---- Constants ----
+  const STORAGE_KEY = 'ie_ju_planner_state_v1';
+  const BACKUP_KEY = 'ie_ju_user_backup_v1';
+  const THEME_KEY = 'ie_ju_theme';
+
+  // Smart balance rules for non-major support items (remedial + uni reqs + major electives)
+  const SUPPORT_BALANCE_RULES = {
+    maxSupportRegular: 2,           // حد أقصى 1–2 مادة مساندة (استدراكي/جامعة/اختياري) في الفصل العادي
+    maxSupportSummer: 2,            // حد أقصى 2 في الفصل الصيفي
+    maxLangAutoPerSem: 1,           // حد أقصى مادة لغة استدراكية واحدة تلقائياً في الفصل الواحد
+    earlyYearsMaxCredits: 72,       // إعطاء أولوية للغات الاستدراكية في أول سنتين
+    electiveStartCredits: 84,       // بدء اقتراح اختياري التخصص غالباً من السنة الرابعة
+    lateStageMandatoryThreshold: 3  // إذا تبقى أقل من 3 مواد تخصص متاحة، يُسمح بتعبئة الساعات بالمتطلبات/الاختياري
+  };
+
+  const TERM_ORDER = ['Y1S1', 'Y1S2', 'Y2S1', 'Y2S2', 'Y3S1', 'Y3S2', 'Y4S1', 'Y4S2', 'Y4Su', 'Y5S1', 'Y5S2'];
+  const TERM_LABELS = {
+    Y1S1: 'سنة 1 · فصل 1',
+    Y1S2: 'سنة 1 · فصل 2',
+    Y2S1: 'سنة 2 · فصل 1',
+    Y2S2: 'سنة 2 · فصل 2',
+    Y3S1: 'سنة 3 · فصل 1',
+    Y3S2: 'سنة 3 · فصل 2',
+    Y4S1: 'سنة 4 · فصل 1',
+    Y4S2: 'سنة 4 · فصل 2',
+    Y4Su: 'سنة 4 · صيفي',
+    Y5S1: 'سنة 5 · فصل 1',
+    Y5S2: 'سنة 5 · فصل 2'
+  };
+  const YEAR_LABELS = {
+    1: 'السنة الأولى',
+    2: 'السنة الثانية',
+    3: 'السنة الثالثة',
+    4: 'السنة الرابعة (والتدريب)',
+    5: 'السنة الخامسة (مشاريع التخرج)'
+  };
+  const CATEGORY_LABELS = {
+    college: 'متطلب كلية',
+    major_mandatory: 'تخصص إجباري',
+    university: 'متطلب جامعة',
+    major_elective: 'اختياري تخصص'
+  };
+
+  // Sample path university requirements & electives friendly labels (reference only for sample transcript display)
+  const SAMPLE_EXTRA_LABELS = {
+    '3201100': 'اللغة العربية (استدراكي/إضافي)',
+    '3202100': 'اللغة الإنجليزية (استدراكي/إضافي)',
+    '3400100': 'متطلب جامعة',
+    '3410100': 'متطلب جامعة',
+    '2220100': 'متطلب جامعة',
+    '0310102': 'متطلب جامعة',
+    '3410101': 'متطلب جامعة',
+    '0400101': 'متطلب جامعة',
+    '3400103': 'متطلب جامعة',
+    '1600100': 'متطلب جامعة',
+    '3410102': 'متطلب جامعة',
+    '0936500': 'اختياري تخصص',
+    '0906522': 'اختياري تخصص',
+    '0906526': 'اختياري تخصص',
+    '0936401': 'اختياري تخصص',
+    '0936573': 'اختياري تخصص',
+    '0946501': 'اختياري تخصص'
+  };
+
+  // ---- Globals ----
+  let DATA = null;
+  let SAMPLE = null;
+  let COURSE_MAP = new Map();
+  let ID_TO_CANONICAL = new Map();
+  let DIRECT_DEPENDENTS = new Map(); // id -> Set(courseId)
+  let ALL_UPSTREAM = new Map();      // id -> Set(courseId)
+  let ALL_DOWNSTREAM = new Map();    // id -> Set(courseId)
+  let CRITICAL_DEPTH = new Map();    // id -> longest chain length
+  let DEFERRED_INSTALL_PROMPT = null;
+
+  let STATE = null;
+  let UI = {
+    activeTab: 'setup',
+    search: '',
+    filterYear: 'all',
+    filterCategory: 'all',
+    filterStatus: 'all',
+    sortBy: 'suggested',
+    bankFilter: 'available', // available | deferrable | locked
+    bankSearch: '',
+    showRoadmap: false,
+    treeCompact: false,
+    treeSelectedId: null,
+    treeSearch: '',
+    sampleLoadBeforeTerm: 'Y3S1',
+    pendingConfirm: null
+  };
+
+  // ---- Utility Helpers ----
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatCreditsWord(n) {
+    if (n === 1) return 'ساعة واحدة';
+    if (n === 2) return 'ساعتان';
+    if (n >= 3 && n <= 10) return `${n} ساعات`;
+    return `${n} ساعة`;
+  }
+
+  function formatCoursesWord(n) {
+    if (n === 0) return 'لا يفتح مواد أخرى';
+    if (n === 1) return 'يفتح مادة واحدة';
+    if (n === 2) return 'يفتح مادتين';
+    if (n >= 3 && n <= 10) return `يفتح ${n} مواد`;
+    return `يفتح ${n} مادة`;
+  }
+
+  function getSuggestedYear(suggested) {
+    const m = /^Y(\d)/.exec(suggested || '');
+    return m ? Number(m[1]) : 1;
+  }
+
+  function getTermRank(suggested) {
+    const idx = TERM_ORDER.indexOf(suggested);
+    return idx >= 0 ? idx : 99;
+  }
+
+  function getDifficultyInfo(diff) {
+    const threshold = DATA?.recommendationRules?.hardThreshold ?? 4;
+    if (diff >= threshold) return { cls: 'hard', label: 'صعبة' };
+    if (diff >= 3) return { cls: 'med', label: 'متوسطة' };
+    return { cls: 'easy', label: 'مريحة' };
+  }
+
+  function getTermDisplayLabel(termType) {
+    if (termType === 'summer') return 'الفصل الصيفي';
+    if (termType === 'regular_2') return 'الفصل الثاني (عادي)';
+    return 'الفصل الأول (عادي)';
+  }
+
+  function uid() {
+    return 'it_' + Math.random().toString(36).slice(2, 9);
+  }
+
+  function showToast(message, type = 'info') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const el = document.createElement('div');
+    el.className = `toast toast-${type}`;
+    el.textContent = message;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(8px)';
+      el.style.transition = 'opacity 0.2s ease, transform 0.2s ease';
+      setTimeout(() => el.remove(), 220);
+    }, 3400);
+  }
+
+  // ---- Data Loading ----
+  async function loadData() {
+    try {
+      const [cRes, sRes] = await Promise.all([
+        fetch('./data/courses.json', { cache: 'no-cache' }),
+        fetch('./data/sample-path.json', { cache: 'no-cache' })
+      ]);
+      if (!cRes.ok || !sRes.ok) throw new Error('HTTP error loading JSON');
+      DATA = await cRes.json();
+      SAMPLE = await sRes.json();
+    } catch (err) {
+      if (window.__IE_FALLBACK_DATA__) {
+        console.info('Using offline fallback data bundle (file:// or offline context).');
+        DATA = window.__IE_FALLBACK_DATA__.courses;
+        SAMPLE = window.__IE_FALLBACK_DATA__.samplePath;
+      } else {
+        throw err;
+      }
+    }
+    buildCourseIndexes();
+  }
+
+  function buildCourseIndexes() {
+    COURSE_MAP.clear();
+    ID_TO_CANONICAL.clear();
+    DIRECT_DEPENDENTS.clear();
+    ALL_UPSTREAM.clear();
+    ALL_DOWNSTREAM.clear();
+    CRITICAL_DEPTH.clear();
+
+    for (const c of DATA.courses) {
+      COURSE_MAP.set(c.id, c);
+      ID_TO_CANONICAL.set(c.id, c.id);
+      if (Array.isArray(c.altIds)) {
+        for (const alt of c.altIds) {
+          ID_TO_CANONICAL.set(alt, c.id);
+        }
+      }
+      DIRECT_DEPENDENTS.set(c.id, new Set());
+    }
+
+    // Register plan overrides altIds & displayIds
+    for (const plan of Object.values(DATA.plans)) {
+      if (!plan.overrides) continue;
+      for (const [canonId, ov] of Object.entries(plan.overrides)) {
+        if (ov.displayId) ID_TO_CANONICAL.set(ov.displayId, canonId);
+        if (Array.isArray(ov.altIds)) {
+          for (const alt of ov.altIds) ID_TO_CANONICAL.set(alt, canonId);
+        }
+      }
+    }
+
+    // Build dependency edges (prereqs + coreqsOrPrereqs)
+    for (const c of DATA.courses) {
+      const parents = [...(c.prereqs || []), ...(c.coreqsOrPrereqs || [])];
+      for (const pRaw of parents) {
+        const p = canonicalizeId(pRaw);
+        if (DIRECT_DEPENDENTS.has(p)) {
+          DIRECT_DEPENDENTS.get(p).add(c.id);
+        }
+      }
+    }
+
+    // Compute transitive upstream
+    function getUp(id, seen = new Set()) {
+      const c = COURSE_MAP.get(id);
+      if (!c) return seen;
+      const parents = [...(c.prereqs || []), ...(c.coreqsOrPrereqs || [])];
+      for (const pRaw of parents) {
+        const p = canonicalizeId(pRaw);
+        if (COURSE_MAP.has(p) && !seen.has(p)) {
+          seen.add(p);
+          getUp(p, seen);
+        }
+      }
+      return seen;
+    }
+
+    // Compute transitive downstream
+    function getDown(id, seen = new Set()) {
+      const deps = DIRECT_DEPENDENTS.get(id);
+      if (!deps) return seen;
+      for (const d of deps) {
+        if (!seen.has(d)) {
+          seen.add(d);
+          getDown(d, seen);
+        }
+      }
+      return seen;
+    }
+
+    // Longest chain depth
+    const memoDepth = new Map();
+    function getDepth(id, visiting = new Set()) {
+      if (memoDepth.has(id)) return memoDepth.get(id);
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      let maxD = 0;
+      for (const d of DIRECT_DEPENDENTS.get(id) || []) {
+        maxD = Math.max(maxD, 1 + getDepth(d, visiting));
+      }
+      visiting.delete(id);
+      memoDepth.set(id, maxD);
+      return maxD;
+    }
+
+    for (const c of DATA.courses) {
+      ALL_UPSTREAM.set(c.id, getUp(c.id));
+      ALL_DOWNSTREAM.set(c.id, getDown(c.id));
+      CRITICAL_DEPTH.set(c.id, getDepth(c.id));
+    }
+  }
+
+  function canonicalizeId(rawId) {
+    if (!rawId) return '';
+    return ID_TO_CANONICAL.get(rawId) || rawId;
+  }
+
+  function getActivePlan(planId = STATE.planId) {
+    return DATA.plans[planId] || DATA.plans['2024_2025'];
+  }
+
+  function getEffectiveCourse(canonicalId, planId = STATE.planId) {
+    const base = COURSE_MAP.get(canonicalId);
+    if (!base) return null;
+    const plan = getActivePlan(planId);
+    const ov = (plan.overrides && plan.overrides[canonicalId]) || {};
+    const allIds = new Set([base.id, ...(base.altIds || [])]);
+    if (ov.displayId) allIds.add(ov.displayId);
+    if (Array.isArray(ov.altIds)) ov.altIds.forEach((a) => allIds.add(a));
+    // Include other plans' displayIds for searchability
+    for (const p of Object.values(DATA.plans)) {
+      const otherOv = p.overrides && p.overrides[canonicalId];
+      if (otherOv?.displayId) allIds.add(otherOv.displayId);
+      if (Array.isArray(otherOv?.altIds)) otherOv.altIds.forEach((a) => allIds.add(a));
+    }
+    const displayId = ov.displayId || base.id;
+    return {
+      ...base,
+      canonicalId: base.id,
+      displayId,
+      credits: ov.credits ?? base.credits,
+      minCredits: ov.minCredits ?? base.minCredits ?? 0,
+      hasOverride: Object.keys(ov).length > 0,
+      otherIds: [...allIds].filter((x) => x !== displayId)
+    };
+  }
+
+  function getRemainingDownstreamCount(canonicalId, completedSet) {
+    const down = ALL_DOWNSTREAM.get(canonicalId);
+    if (!down) return 0;
+    let count = 0;
+    for (const d of down) {
+      if (!completedSet.has(d)) count++;
+    }
+    return count;
+  }
+
+  function isBottleneckCourse(canonicalId, completedSet) {
+    const totalDown = ALL_DOWNSTREAM.get(canonicalId)?.size || 0;
+    const remDown = completedSet ? getRemainingDownstreamCount(canonicalId, completedSet) : totalDown;
+    return remDown >= 4 || (totalDown >= 6 && remDown >= 2);
+  }
+
+  // ---- Default State & Storage ----
+  function createDefaultState(planId = '2024_2025') {
+    const plan = DATA.plans[planId] || DATA.plans['2024_2025'];
+    return {
+      version: 1,
+      planId: planId in DATA.plans ? planId : '2024_2025',
+      placement: {
+        english: plan.placementExams.english.options[0].key,
+        arabic: plan.placementExams.arabic.options[0].key,
+        computer: plan.placementExams.computer.options[0].key
+      },
+      remedialDone: {
+        computer: 'none', // 'none' | 'in_progress' | 'completed'
+        arabicDone: 0,
+        englishDone: 0,
+        arabicInProgress: 0,
+        englishInProgress: 0
+      },
+      summerIntent: true,
+      transferMode: false,
+      targetTerm: 'regular_1', // 'regular_1' | 'regular_2' | 'summer'
+      completedIds: [],
+      inProgressIds: [],
+      uniCompleted: 0,
+      uniInProgress: 0,
+      elecCompleted: 0,
+      elecInProgress: 0,
+      plannedItems: [],
+      recommendedBaselineIds: [],
+      hasCustomizedSchedule: false,
+      testCaseMeta: null
+    };
+  }
+
+  function normalizeState(raw) {
+    const base = createDefaultState(raw?.planId && DATA.plans[raw.planId] ? raw.planId : '2024_2025');
+    const plan = getActivePlan(base.planId);
+
+    base.summerIntent = typeof raw?.summerIntent === 'boolean' ? raw.summerIntent : true;
+    base.transferMode = typeof raw?.transferMode === 'boolean' ? raw.transferMode : false;
+    base.targetTerm = ['regular_1', 'regular_2', 'summer'].includes(raw?.targetTerm) ? raw.targetTerm : 'regular_1';
+
+    // Validate placement keys
+    for (const examKey of ['english', 'arabic', 'computer']) {
+      const opts = plan.placementExams[examKey].options;
+      const chosen = raw?.placement?.[examKey];
+      base.placement[examKey] = opts.some((o) => o.key === chosen) ? chosen : opts[0].key;
+    }
+
+    // Remedial progress
+    if (raw?.remedialDone) {
+      base.remedialDone.computer = ['none', 'in_progress', 'completed'].includes(raw.remedialDone.computer)
+        ? raw.remedialDone.computer
+        : 'none';
+      base.remedialDone.arabicDone = clampInt(raw.remedialDone.arabicDone, 0, 2);
+      base.remedialDone.englishDone = clampInt(raw.remedialDone.englishDone, 0, 3);
+      base.remedialDone.arabicInProgress = clampInt(raw.remedialDone.arabicInProgress, 0, Math.max(0, 2 - base.remedialDone.arabicDone));
+      base.remedialDone.englishInProgress = clampInt(raw.remedialDone.englishInProgress, 0, Math.max(0, 3 - base.remedialDone.englishDone));
+    }
+
+    // Canonicalize & deduplicate course IDs (altIds protection!)
+    const compSet = new Set();
+    const progSet = new Set();
+    if (Array.isArray(raw?.completedIds)) {
+      for (const id of raw.completedIds) {
+        const canon = canonicalizeId(id);
+        if (COURSE_MAP.has(canon)) compSet.add(canon);
+      }
+    }
+    if (Array.isArray(raw?.inProgressIds)) {
+      for (const id of raw.inProgressIds) {
+        const canon = canonicalizeId(id);
+        if (COURSE_MAP.has(canon) && !compSet.has(canon)) progSet.add(canon);
+      }
+    }
+    base.completedIds = [...compSet];
+    base.inProgressIds = [...progSet];
+
+    const maxUni = DATA.genericSlots.universityRequirement.count;
+    const maxElec = DATA.genericSlots.majorElective.count;
+    base.uniCompleted = clampInt(raw?.uniCompleted, 0, maxUni);
+    base.uniInProgress = clampInt(raw?.uniInProgress, 0, maxUni - base.uniCompleted);
+    base.elecCompleted = clampInt(raw?.elecCompleted, 0, maxElec);
+    base.elecInProgress = clampInt(raw?.elecInProgress, 0, maxElec - base.elecCompleted);
+
+    if (Array.isArray(raw?.plannedItems)) {
+      const seenCourses = new Set();
+      let seenRemComp = false;
+      let seenRemAr = 0;
+      let seenRemEn = 0;
+      let seenUni = 0;
+      let seenElec = 0;
+      const pCheck = getPlacementStatus(base.planId, base.placement, base.remedialDone);
+      const maxUniRem = Math.max(0, DATA.genericSlots.universityRequirement.count - base.uniCompleted - base.uniInProgress);
+      const maxElecRem = Math.max(0, DATA.genericSlots.majorElective.count - base.elecCompleted - base.elecInProgress);
+
+      base.plannedItems = raw.plannedItems
+        .map((it) => {
+          if (it?.type === 'course') {
+            const canon = canonicalizeId(it.id);
+            if (!COURSE_MAP.has(canon) || compSet.has(canon) || progSet.has(canon) || seenCourses.has(canon)) {
+              return null;
+            }
+            seenCourses.add(canon);
+            return { type: 'course', id: canon, uid: it.uid || uid(), reason: it.reason || '' };
+          }
+          if (it?.type === 'uni') {
+            if (seenUni >= maxUniRem) return null;
+            seenUni++;
+            return { type: 'uni', uid: it.uid || uid(), reason: it.reason || '' };
+          }
+          if (it?.type === 'elec') {
+            if (seenElec >= maxElecRem) return null;
+            seenElec++;
+            return { type: 'elec', uid: it.uid || uid(), reason: it.reason || '' };
+          }
+          if (it?.type === 'rem_comp') {
+            if (seenRemComp || !pCheck.needsComputerRemedial || base.remedialDone.computer !== 'none') return null;
+            seenRemComp = true;
+            return { type: 'rem_comp', uid: it.uid || uid(), reason: it.reason || '' };
+          }
+          if (it?.type === 'rem_ar') {
+            if (seenRemAr >= pCheck.arRemaining) return null;
+            seenRemAr++;
+            return { type: 'rem_ar', uid: it.uid || uid(), reason: it.reason || '' };
+          }
+          if (it?.type === 'rem_en') {
+            if (seenRemEn >= pCheck.engRemaining) return null;
+            seenRemEn++;
+            return { type: 'rem_en', uid: it.uid || uid(), reason: it.reason || '' };
+          }
+          return null;
+        })
+        .filter(Boolean);
+    }
+
+    if (Array.isArray(raw?.recommendedBaselineIds)) {
+      base.recommendedBaselineIds = [...new Set(raw.recommendedBaselineIds.map(canonicalizeId).filter((id) => COURSE_MAP.has(id)))];
+    }
+    base.hasCustomizedSchedule = Boolean(raw?.hasCustomizedSchedule);
+    base.testCaseMeta = raw?.testCaseMeta || null;
+    return base;
+  }
+
+  function clampInt(val, min, max) {
+    const n = Number.parseInt(val, 10);
+    if (Number.isNaN(n)) return min;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function loadState() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        STATE = normalizeState(JSON.parse(saved));
+        return;
+      }
+    } catch (e) {
+      console.warn('Could not read localStorage:', e);
+    }
+    STATE = createDefaultState('2024_2025');
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE));
+    } catch (e) {
+      console.warn('Could not save localStorage:', e);
+    }
+    updateHeader();
+  }
+
+  // ---- Placement Helpers ----
+  function getPlacementStatus(planId = STATE.planId, placement = STATE.placement, remedialDone = STATE.remedialDone) {
+    const plan = getActivePlan(planId);
+    const engOpt = plan.placementExams.english.options.find((o) => o.key === placement.english) || plan.placementExams.english.options[0];
+    const arOpt = plan.placementExams.arabic.options.find((o) => o.key === placement.arabic) || plan.placementExams.arabic.options[0];
+    const compOpt = plan.placementExams.computer.options.find((o) => o.key === placement.computer) || plan.placementExams.computer.options[0];
+
+    const needsComputerRemedial = Boolean(compOpt.needsRemedial);
+    const computerCleared = !needsComputerRemedial || remedialDone.computer === 'completed';
+
+    const engTotal = engOpt.remainingCourses || 0;
+    const arTotal = arOpt.remainingCourses || 0;
+    const arDone = Math.min(arTotal, remedialDone.arabicDone || 0);
+    const engDone = Math.min(engTotal, remedialDone.englishDone || 0);
+    const arInProg = Math.min(Math.max(0, arTotal - arDone), remedialDone.arabicInProgress || 0);
+    const engInProg = Math.min(Math.max(0, engTotal - engDone), remedialDone.englishInProgress || 0);
+    const engRemaining = Math.max(0, engTotal - engDone - engInProg);
+    const arRemaining = Math.max(0, arTotal - arDone - arInProg);
+    const computerNeedsSchedule = needsComputerRemedial && remedialDone.computer === 'none';
+
+    return {
+      engOpt, arOpt, compOpt,
+      needsComputerRemedial,
+      computerCleared,
+      computerNeedsSchedule,
+      engTotal, arTotal,
+      arDone, engDone,
+      arInProg, engInProg,
+      engRemaining, arRemaining,
+      totalExtraRemaining: engRemaining + arRemaining + (needsComputerRemedial && remedialDone.computer !== 'completed' ? 1 : 0)
+    };
+  }
+
+  // ---- Credits Calculation ----
+  function computeCreditStats(state = STATE) {
+    const plan = getActivePlan(state.planId);
+    const compSet = new Set(state.completedIds);
+    const progSet = new Set(state.inProgressIds);
+
+    let collegeComp = 0, collegeProg = 0;
+    let majorComp = 0, majorProg = 0;
+
+    for (const id of compSet) {
+      const c = getEffectiveCourse(id, state.planId);
+      if (!c) continue;
+      if (c.category === 'college') collegeComp += c.credits;
+      else majorComp += c.credits;
+    }
+    for (const id of progSet) {
+      const c = getEffectiveCourse(id, state.planId);
+      if (!c) continue;
+      if (c.category === 'college') collegeProg += c.credits;
+      else majorProg += c.credits;
+    }
+
+    const uniCreditsEach = DATA.genericSlots.universityRequirement.creditsEach;
+    const elecCreditsEach = DATA.genericSlots.majorElective.creditsEach;
+    const uniComp = state.uniCompleted * uniCreditsEach;
+    const uniProg = state.uniInProgress * uniCreditsEach;
+    const elecComp = state.elecCompleted * elecCreditsEach;
+    const elecProg = state.elecInProgress * elecCreditsEach;
+
+    const totalCompleted = collegeComp + majorComp + uniComp + elecComp;
+    const totalInProgress = collegeProg + majorProg + uniProg + elecProg;
+    const totalProjected = totalCompleted + totalInProgress;
+    const totalPlan = DATA.meta.totalCredits; // 165
+
+    return {
+      totalPlan,
+      totalCompleted,
+      totalInProgress,
+      totalProjected,
+      remainingCredits: Math.max(0, totalPlan - totalProjected),
+      split: plan.creditSplit,
+      collegeComp, collegeProg,
+      majorComp, majorProg,
+      uniComp, uniProg,
+      elecComp, elecProg,
+      pctCompleted: Math.min(100, Math.round((totalCompleted / totalPlan) * 100)),
+      pctProjected: Math.min(100, Math.round((totalProjected / totalPlan) * 100))
+    };
+  }
+
+  // ---- Eligibility Evaluation ----
+  function checkCourseEligibility(canonicalId, ctx) {
+    // ctx: { planId, completedSet, inProgressSet, projectedCredits, computerCleared, termType, scheduledSet }
+    const eff = getEffectiveCourse(canonicalId, ctx.planId);
+    if (!eff) return { status: 'locked', reasons: ['مادة غير موجودة'] };
+
+    if (ctx.completedSet.has(canonicalId)) return { status: 'completed', reasons: [] };
+    if (ctx.inProgressSet.has(canonicalId)) return { status: 'in_progress', reasons: [] };
+
+    const satisfied = new Set([...ctx.completedSet, ...ctx.inProgressSet]);
+    const reasons = [];
+    let summerBlocked = false;
+
+    if (ctx.termType === 'summer' && eff.regularSemOnly && DATA.recommendationRules.disallowProjectsInSummer) {
+      reasons.push(DATA.recommendationRules.warnings.projectSummerBlock);
+      summerBlocked = true;
+    }
+
+    if (eff.requiresComputerClearance && !ctx.computerCleared) {
+      reasons.push('مغلقة حتى إنهاء أساسيات الحاسوب (1932099) أو النجاح بامتحان التصنيف.');
+    }
+
+    if (eff.minCredits > 0 && ctx.projectedCredits < eff.minCredits) {
+      reasons.push(`يتطلب إنهاء ${eff.minCredits} ساعة معتمدة (المتوفر حالياً ${ctx.projectedCredits} ساعة).`);
+    }
+
+    const missingPrereqs = (eff.prereqs || []).map(canonicalizeId).filter((p) => !satisfied.has(p));
+    if (missingPrereqs.length) {
+      const names = missingPrereqs.map((id) => {
+        const pc = getEffectiveCourse(id, ctx.planId);
+        return pc ? `${pc.name} (${pc.displayId})` : id;
+      });
+      reasons.push(`متطلب سابق غير منجز: ${names.join('، ')}`);
+    }
+
+    const coreqs = (eff.coreqsOrPrereqs || []).map(canonicalizeId);
+    const missingCoreqs = coreqs.filter((p) => !satisfied.has(p) && !(ctx.scheduledSet && ctx.scheduledSet.has(p)));
+
+    // For standalone tree/list availability: allow coreq-eligible if parent is already available/satisfied!
+    let coreqHint = null;
+    if (missingCoreqs.length) {
+      const names = missingCoreqs.map((id) => {
+        const pc = getEffectiveCourse(id, ctx.planId);
+        return pc ? `${pc.name} (${pc.displayId})` : id;
+      });
+      if (ctx.allowCoreqWithEligible) {
+        coreqHint = `متطلب متزامن/سابق: ${names.join('، ')}`;
+      } else {
+        reasons.push(`يتطلب متزامناً أو سابقاً: ${names.join('، ')}`);
+      }
+    }
+
+    if (reasons.length > 0) {
+      return {
+        status: 'locked',
+        summerBlocked,
+        missingPrereqs,
+        missingCoreqs,
+        reasons
+      };
+    }
+    return {
+      status: 'available',
+      summerBlocked: false,
+      missingPrereqs: [],
+      missingCoreqs,
+      coreqHint,
+      reasons: []
+    };
+  }
+
+  function getCreditTargetRange(termType, summerIntent) {
+    const rules = DATA.recommendationRules;
+    if (termType === 'summer') return { ...rules.summerCredits, maxHard: rules.maxHardCoursesPerSummer };
+    const base = summerIntent ? rules.regularCreditsWithSummer : rules.regularCreditsWithoutSummer;
+    return { ...base, maxHard: rules.maxHardCoursesPerRegularSem };
+  }
+
+    // ---- Recommendation Engine ----
+  // Integrates: major/college courses + remedial (1932099, Arabic, English) + university reqs + major electives
+  function getSupportMeta(type) {
+    if (type === 'uni') {
+      return {
+        code: 'UNI-SLOT',
+        title: 'متطلب جامعة (إجباري / اختياري)',
+        credits: DATA.genericSlots.universityRequirement.creditsEach,
+        countsToward165: true,
+        difficulty: DATA.genericSlots.universityRequirement.difficulty,
+        note: 'خانة عامة لمتطلب جامعة إجباري أو اختياري (3 ساعات) لتوزيع العبء وموازنة الصعوبة.'
+      };
+    }
+    if (type === 'elec') {
+      return {
+        code: 'ELEC-SLOT',
+        title: 'اختياري تخصص',
+        credits: DATA.genericSlots.majorElective.creditsEach,
+        countsToward165: true,
+        difficulty: DATA.genericSlots.majorElective.difficulty,
+        note: 'خانة عامة لمادة اختياري تخصص (3 ساعات) دون فرض اسم مادة محددة — غالباً من السنة الرابعة.'
+      };
+    }
+    if (type === 'rem_comp') {
+      return {
+        code: '1932099',
+        title: 'أساسيات الحاسوب (استدراكي)',
+        credits: 3,
+        countsToward165: false,
+        difficulty: 1.5,
+        note: 'مادة استدراكية خارج الـ 165 ساعة — إنهاؤها ضروري لفك قفل المهارات الحاسوبية (0907101).'
+      };
+    }
+    if (type === 'rem_ar') {
+      return {
+        code: 'AR-REM',
+        title: 'لغة عربية استدراكية',
+        credits: 3,
+        countsToward165: false,
+        difficulty: 1.5,
+        note: 'مسار استدراكي خارج الـ 165 ساعة — يُنصح بإنهائها خلال أول سنتين.'
+      };
+    }
+    if (type === 'rem_en') {
+      return {
+        code: 'EN-REM',
+        title: 'لغة إنجليزية استدراكية',
+        credits: 3,
+        countsToward165: false,
+        difficulty: 1.5,
+        note: 'مسار استدراكي خارج الـ 165 ساعة — يُنصح بإنهائها خلال أول سنتين.'
+      };
+    }
+    return null;
+  }
+
+  function countPlannedByType(items) {
+    const counts = { uni: 0, elec: 0, rem_comp: 0, rem_ar: 0, rem_en: 0, course: 0 };
+    for (const it of items) {
+      if (it?.type in counts) counts[it.type]++;
+    }
+    return counts;
+  }
+
+  function generateRecommendation(opts = {}) {
+    const planId = opts.planId ?? STATE.planId;
+    const termType = opts.termType ?? STATE.targetTerm;
+    const summerIntent = opts.summerIntent ?? STATE.summerIntent;
+    const transferMode = opts.transferMode ?? STATE.transferMode;
+    const completedSet = new Set(opts.completedIds ?? STATE.completedIds);
+    const inProgressSet = new Set(opts.inProgressIds ?? STATE.inProgressIds);
+    const satisfied = new Set([...completedSet, ...inProgressSet]);
+    const placement = opts.placement ?? STATE.placement;
+    const remedialDone = opts.remedialDone ?? STATE.remedialDone;
+    const uniUsed = opts.uniUsed ?? (STATE.uniCompleted + STATE.uniInProgress);
+    const elecUsed = opts.elecUsed ?? (STATE.elecCompleted + STATE.elecInProgress);
+    const seedItems = Array.isArray(opts.existingItems) ? opts.existingItems : [];
+
+    const pStatus = getPlacementStatus(planId, placement, remedialDone);
+    const target = getCreditTargetRange(termType, summerIntent);
+    const hardThreshold = DATA.recommendationRules.hardThreshold;
+    const isSummer = termType === 'summer';
+
+    // Projected credits toward 165
+    let projectedCredits = uniUsed * 3 + elecUsed * 3;
+    for (const id of satisfied) {
+      const c = getEffectiveCourse(id, planId);
+      if (c) projectedCredits += c.credits;
+    }
+
+    const uniAvailCount = Math.max(0, DATA.genericSlots.universityRequirement.count - uniUsed);
+    const elecAvailCount = Math.max(0, DATA.genericSlots.majorElective.count - elecUsed);
+    const arAvailCount = pStatus.arRemaining;
+    const engAvailCount = pStatus.engRemaining;
+    const compAvailCount = pStatus.computerNeedsSchedule ? 1 : 0;
+
+    // Identify all remaining major/college courses not yet completed or in progress
+    const remainingCourses = DATA.courses
+      .map((c) => getEffectiveCourse(c.id, planId))
+      .filter((c) => !satisfied.has(c.canonicalId));
+
+    const scheduled = [];
+    const scheduledIds = new Set();
+    let currentCredits = 0; // credits within 165
+    let remedialCredits = 0; // study load outside 165
+    let hardCount = 0;
+    let uniAdded = 0;
+    let elecAdded = 0;
+    let remCompAdded = 0;
+    let remArAdded = 0;
+    let remEnAdded = 0;
+
+    // Respect manually kept items when "fill remaining automatically" is used
+    for (const it of seedItems) {
+      if (it.type === 'course') {
+        const eff = getEffectiveCourse(it.id, planId);
+        if (!eff || satisfied.has(eff.canonicalId) || scheduledIds.has(eff.canonicalId)) continue;
+        scheduled.push({ type: 'course', id: eff.canonicalId, uid: it.uid || uid(), credits: eff.credits, difficulty: eff.difficulty, reason: it.reason || 'مضافة يدوياً.' });
+        scheduledIds.add(eff.canonicalId);
+        currentCredits += eff.credits;
+        if (eff.difficulty >= hardThreshold) hardCount++;
+      } else {
+        const sm = getSupportMeta(it.type);
+        if (!sm) continue;
+        if (it.type === 'uni') { if (uniAdded >= uniAvailCount) continue; uniAdded++; currentCredits += 3; }
+        else if (it.type === 'elec') { if (elecAdded >= elecAvailCount) continue; elecAdded++; currentCredits += 3; }
+        else if (it.type === 'rem_comp') { if (remCompAdded >= compAvailCount) continue; remCompAdded++; remedialCredits += 3; }
+        else if (it.type === 'rem_ar') { if (remArAdded >= arAvailCount) continue; remArAdded++; remedialCredits += 3; }
+        else if (it.type === 'rem_en') { if (remEnAdded >= engAvailCount) continue; remEnAdded++; remedialCredits += 3; }
+        scheduled.push({ type: it.type, uid: it.uid || uid(), credits: sm.credits, difficulty: sm.difficulty, reason: it.reason || 'مضافة يدوياً.' });
+      }
+    }
+
+    const totalSupportAdded = () => uniAdded + elecAdded + remCompAdded + remArAdded + remEnAdded;
+    const langAdded = () => remArAdded + remEnAdded;
+    const totalLoadCredits = () => currentCredits + remedialCredits;
+
+    function canEnterWithCoreqs(eff) {
+      const elig = checkCourseEligibility(eff.canonicalId, {
+        planId,
+        completedSet,
+        inProgressSet,
+        projectedCredits,
+        computerCleared: pStatus.computerCleared,
+        termType,
+        scheduledSet: scheduledIds,
+        allowCoreqWithEligible: true
+      });
+      if (elig.status !== 'available') return { ok: false };
+      const neededCoreqs = (eff.coreqsOrPrereqs || [])
+        .map(canonicalizeId)
+        .filter((pid) => !satisfied.has(pid) && !scheduledIds.has(pid));
+      if (neededCoreqs.length === 0) return { ok: true, bundle: [eff] };
+      const bundle = [];
+      for (const pid of neededCoreqs) {
+        const peff = getEffectiveCourse(pid, planId);
+        if (!peff) return { ok: false };
+        const pel = checkCourseEligibility(pid, {
+          planId,
+          completedSet,
+          inProgressSet,
+          projectedCredits,
+          computerCleared: pStatus.computerCleared,
+          termType,
+          scheduledSet: scheduledIds
+        });
+        if (pel.status !== 'available') return { ok: false };
+        bundle.push(peff);
+      }
+      bundle.push(eff);
+      return { ok: true, bundle };
+    }
+
+    function scoreCourse(eff) {
+      if (eff.deferrable) {
+        return -1000 + getRemainingDownstreamCount(eff.canonicalId, satisfied) * 2 - getTermRank(eff.suggested);
+      }
+      const remDown = getRemainingDownstreamCount(eff.canonicalId, satisfied);
+      const depth = CRITICAL_DEPTH.get(eff.canonicalId) || 0;
+      const rank = getTermRank(eff.suggested);
+      let score = 0;
+      score += remDown * (transferMode ? 22 : 12);
+      score += depth * (transferMode ? 12 : 8);
+      score += Math.max(0, 14 - rank) * 3.5;
+
+      if (eff.canonicalId === '0976598' || eff.canonicalId === '0976599') score += 80;
+      if (eff.canonicalId === '0956500' && isSummer) score += 90;
+      if (eff.canonicalId === '0956500' && !isSummer) score -= 25;
+      if (eff.canonicalId === '0907101' && pStatus.computerCleared) score += 28;
+      if (eff.canonicalId === '0936302') score += 26;
+      if (eff.credits === 1 && (eff.prereqs || []).length > 0) score -= 4;
+      return score;
+    }
+
+    function buildReason(eff, isBundledCoreq = false) {
+      if (eff.deferrable) return 'مادة قابلة للتأجيل — أُدرجت كأولوية أخيرة لملء الجدول.';
+      if (eff.canonicalId === '0976598' || eff.canonicalId === '0976599') return 'مشروع تخرج (يُطرح في الفصول العادية فقط).';
+      if (eff.canonicalId === '0956500') return `تحقق شرط الساعات (${eff.minCredits} ساعة للتدريب).`;
+      const remDown = getRemainingDownstreamCount(eff.canonicalId, satisfied);
+      if (remDown >= 5) return `عنق زجاجة — يفتح ${remDown} مادة لاحقة متبقية.`;
+      if (remDown >= 2) return `أولوية مسار — ${formatCoursesWord(remDown)}.`;
+      if (isBundledCoreq) return 'مُقترحة مع متطلبها المتزامن.';
+      if (eff.difficulty >= hardThreshold) return 'مادة عالية الصعوبة — تم حصر الجدول بها وحدها.';
+      return `متاحة حسب خطة ${TERM_LABELS[eff.suggested] || ''}.`;
+    }
+
+    const sortedCandidates = [...remainingCourses].sort((a, b) => scoreCourse(b) - scoreCourse(a));
+    const nonDeferrable = sortedCandidates.filter((c) => !c.deferrable);
+    const deferrable = sortedCandidates.filter((c) => c.deferrable);
+
+    const eligibleMajorPool = nonDeferrable.filter((c) => !scheduledIds.has(c.canonicalId) && canEnterWithCoreqs(c).ok);
+    const isEarlyYears = projectedCredits < SUPPORT_BALANCE_RULES.earlyYearsMaxCredits;
+    const mandatoryLeftOutside = remainingCourses.filter(
+      (c) => !scheduledIds.has(c.canonicalId) && !c.deferrable && getSuggestedYear(c.suggested) <= 3
+    ).length;
+    const eligibleForElective = projectedCredits >= SUPPORT_BALANCE_RULES.electiveStartCredits || mandatoryLeftOutside <= 2;
+
+    // Dynamic balance cap on support items (remedial + uni reqs + major electives)
+    // Normal semester with plenty of major courses: max 1–2 support items so major stays central!
+    const hasPlentyOfMajor = eligibleMajorPool.length >= SUPPORT_BALANCE_RULES.lateStageMandatoryThreshold;
+    const maxSupportThisSem = hasPlentyOfMajor
+      ? (isSummer ? SUPPORT_BALANCE_RULES.maxSupportSummer : SUPPORT_BALANCE_RULES.maxSupportRegular)
+      : 4;
+
+    // Step 1: High-priority Remedial Computer (1932099) — unlocks 0907101 bottleneck chain!
+    if (remCompAdded < compAvailCount && totalSupportAdded() < maxSupportThisSem && totalLoadCredits() + 3 <= target.max) {
+      scheduled.push({
+        type: 'rem_comp',
+        uid: uid(),
+        credits: 3,
+        difficulty: 1.5,
+        reason: 'أولوية استدراكية مبكرة (خارج الـ 165) — إنهاؤها يفتح المهارات الحاسوبية 0907101 وسلسلة التخصص.'
+      });
+      remCompAdded++;
+      remedialCredits += 3;
+    }
+
+    // Reserve gentle headroom for 1 support course when plenty of room exists (helps balance hard semesters)
+    const reserveCreditsForSupport = (
+      !isSummer &&
+      hasPlentyOfMajor &&
+      totalSupportAdded() === 0 &&
+      (uniAvailCount > 0 || (eligibleForElective && elecAvailCount > 0) || (isEarlyYears && (arAvailCount + engAvailCount > 0)))
+    ) ? 3 : 0;
+    const majorCreditCeiling = Math.max(target.min - 3, target.max - reserveCreditsForSupport);
+
+    // Step 2: Schedule highest-priority non-deferrable major/college courses
+    let addedSomething = true;
+    while (addedSomething) {
+      addedSomething = false;
+      for (const eff of nonDeferrable) {
+        if (scheduledIds.has(eff.canonicalId)) continue;
+        if (!isSummer && summerIntent && eff.canonicalId === '0956500' && nonDeferrable.filter((x) => !scheduledIds.has(x.canonicalId) && x.canonicalId !== '0956500').length >= 4) {
+          continue;
+        }
+        const check = canEnterWithCoreqs(eff);
+        if (!check.ok) continue;
+
+        const bundleNew = check.bundle.filter((b) => !scheduledIds.has(b.canonicalId));
+        const bundleCredits = bundleNew.reduce((s, b) => s + b.credits, 0);
+        const bundleHard = bundleNew.filter((b) => b.difficulty >= hardThreshold).length;
+
+        if (totalLoadCredits() + bundleCredits > majorCreditCeiling) continue;
+        if (hardCount + bundleHard > target.maxHard) continue;
+
+        for (let i = 0; i < bundleNew.length; i++) {
+          const b = bundleNew[i];
+          scheduled.push({
+            type: 'course',
+            id: b.canonicalId,
+            uid: uid(),
+            credits: b.credits,
+            difficulty: b.difficulty,
+            reason: buildReason(b, bundleNew.length > 1 && i === 0)
+          });
+          scheduledIds.add(b.canonicalId);
+          currentCredits += b.credits;
+          if (b.difficulty >= hardThreshold) hardCount++;
+        }
+        addedSomething = true;
+        break;
+      }
+    }
+
+    // Step 3: Smart balanced mix of support items (remedial languages, university reqs, major electives)
+    // 3a. Early-years Arabic / English remedial (max 1 auto-suggested per semester to avoid crowding major)
+    if (isEarlyYears && langAdded() < SUPPORT_BALANCE_RULES.maxLangAutoPerSem && totalSupportAdded() < maxSupportThisSem && totalLoadCredits() + 3 <= target.max) {
+      // Pick whichever language still has more remaining courses (Arabic first on tie)
+      if (remArAdded < arAvailCount && (arAvailCount - remArAdded >= engAvailCount - remEnAdded)) {
+        scheduled.push({
+          type: 'rem_ar',
+          uid: uid(),
+          credits: 3,
+          difficulty: 1.5,
+          reason: 'مسار لغة عربية استدراكي (خارج الـ 165 ساعة) — يُقترح في أول سنتين دون ضغط على مواد التخصص.'
+        });
+        remArAdded++;
+        remedialCredits += 3;
+      } else if (remEnAdded < engAvailCount) {
+        scheduled.push({
+          type: 'rem_en',
+          uid: uid(),
+          credits: 3,
+          difficulty: 1.5,
+          reason: 'مسار لغة إنجليزية استدراكي (خارج الـ 165 ساعة) — يُقترح في أول سنتين دون ضغط على مواد التخصص.'
+        });
+        remEnAdded++;
+        remedialCredits += 3;
+      }
+    }
+
+    // 3b. University requirement (mandatory/elective) — balances hard course or fills up to 2 support max
+    if (uniAdded < uniAvailCount && totalSupportAdded() < maxSupportThisSem && totalLoadCredits() + 3 <= target.max) {
+      if (hardCount >= 1 || currentCredits < target.min || totalSupportAdded() === 0) {
+        scheduled.push({
+          type: 'uni',
+          uid: uid(),
+          credits: 3,
+          difficulty: DATA.genericSlots.universityRequirement.difficulty,
+          reason: 'متطلب جامعة (إجباري أو اختياري · 3 ساعات) لتخفيف صعوبة الفصل وموازنة العبء.'
+        });
+        uniAdded++;
+        currentCredits += 3;
+      }
+    }
+
+    // 3c. Major elective — auto-suggested starting around Year 4 (or when mandatory courses are nearly done)
+    if (eligibleForElective && elecAdded < elecAvailCount && totalSupportAdded() < maxSupportThisSem && totalLoadCredits() + 3 <= target.max) {
+      if (currentCredits < target.min || isSummer || !hasPlentyOfMajor) {
+        scheduled.push({
+          type: 'elec',
+          uid: uid(),
+          credits: 3,
+          difficulty: DATA.genericSlots.majorElective.difficulty,
+          reason: 'اختياري تخصص (3 ساعات) — خانة عامة تُقترح غالباً بدءاً من السنة الرابعة.'
+        });
+        elecAdded++;
+        currentCredits += 3;
+      }
+    }
+
+    // Step 4: Fill any remaining room up to target.max with eligible non-deferrable major courses (respecting hard cap)
+    addedSomething = true;
+    while (addedSomething) {
+      addedSomething = false;
+      for (const eff of nonDeferrable) {
+        if (scheduledIds.has(eff.canonicalId)) continue;
+        if (!isSummer && summerIntent && eff.canonicalId === '0956500' && nonDeferrable.filter((x) => !scheduledIds.has(x.canonicalId) && x.canonicalId !== '0956500').length >= 4) {
+          continue;
+        }
+        const check = canEnterWithCoreqs(eff);
+        if (!check.ok) continue;
+        const bundleNew = check.bundle.filter((b) => !scheduledIds.has(b.canonicalId));
+        const bundleCredits = bundleNew.reduce((s, b) => s + b.credits, 0);
+        const bundleHard = bundleNew.filter((b) => b.difficulty >= hardThreshold).length;
+        if (totalLoadCredits() + bundleCredits <= target.max && hardCount + bundleHard <= target.maxHard) {
+          for (const b of bundleNew) {
+            scheduled.push({
+              type: 'course',
+              id: b.canonicalId,
+              uid: uid(),
+              credits: b.credits,
+              difficulty: b.difficulty,
+              reason: buildReason(b)
+            });
+            scheduledIds.add(b.canonicalId);
+            currentCredits += b.credits;
+            if (b.difficulty >= hardThreshold) hardCount++;
+          }
+          addedSomething = true;
+          break;
+        }
+      }
+    }
+
+    // Step 5: Only consider deferrable courses LAST if still below target.min
+    if (totalLoadCredits() < target.min) {
+      for (const eff of deferrable) {
+        if (scheduledIds.has(eff.canonicalId)) continue;
+        const check = canEnterWithCoreqs(eff);
+        if (!check.ok) continue;
+        const bundleNew = check.bundle.filter((b) => !scheduledIds.has(b.canonicalId));
+        const bundleCredits = bundleNew.reduce((s, b) => s + b.credits, 0);
+        const bundleHard = bundleNew.filter((b) => b.difficulty >= hardThreshold).length;
+        if (totalLoadCredits() + bundleCredits > target.max) continue;
+        if (hardCount + bundleHard > target.maxHard) continue;
+        for (const b of bundleNew) {
+          scheduled.push({
+            type: 'course',
+            id: b.canonicalId,
+            uid: uid(),
+            credits: b.credits,
+            difficulty: b.difficulty,
+            reason: buildReason(b)
+          });
+          scheduledIds.add(b.canonicalId);
+          currentCredits += b.credits;
+          if (b.difficulty >= hardThreshold) hardCount++;
+        }
+        if (totalLoadCredits() >= target.min) break;
+      }
+    }
+
+    // Step 6: If still under target.min (e.g. late stage or locked chains), fill with remaining elec/uni/remedial
+    while (totalLoadCredits() < target.min && elecAdded < elecAvailCount && eligibleForElective && totalLoadCredits() + 3 <= target.max && (!hasPlentyOfMajor || totalSupportAdded() < maxSupportThisSem)) {
+      scheduled.push({ type: 'elec', uid: uid(), credits: 3, difficulty: DATA.genericSlots.majorElective.difficulty, reason: 'اختياري تخصص (3 ساعات) لإكمال الحد المستهدف من الساعات.' });
+      elecAdded++;
+      currentCredits += 3;
+    }
+    while (totalLoadCredits() < target.min && uniAdded < uniAvailCount && totalLoadCredits() + 3 <= target.max && (!hasPlentyOfMajor || totalSupportAdded() < maxSupportThisSem)) {
+      scheduled.push({ type: 'uni', uid: uid(), credits: 3, difficulty: DATA.genericSlots.universityRequirement.difficulty, reason: 'متطلب جامعة (3 ساعات) لإكمال الحد المستهدف من الساعات.' });
+      uniAdded++;
+      currentCredits += 3;
+    }
+    while (totalLoadCredits() < target.min && totalLoadCredits() + 3 <= target.max && (!hasPlentyOfMajor || totalSupportAdded() < maxSupportThisSem)) {
+      if (remArAdded < arAvailCount) {
+        scheduled.push({ type: 'rem_ar', uid: uid(), credits: 3, difficulty: 1.5, reason: 'لغة عربية استدراكية (خارج الـ 165) لإكمال حمل الفصل.' });
+        remArAdded++;
+        remedialCredits += 3;
+      } else if (remEnAdded < engAvailCount) {
+        scheduled.push({ type: 'rem_en', uid: uid(), credits: 3, difficulty: 1.5, reason: 'لغة إنجليزية استدراكية (خارج الـ 165) لإكمال حمل الفصل.' });
+        remEnAdded++;
+        remedialCredits += 3;
+      } else {
+        break;
+      }
+    }
+
+    const baselineIds = scheduled.filter((x) => x.type === 'course').map((x) => x.id);
+    return {
+      items: scheduled.map(({ type, id, uid: u, reason }) => (type === 'course' ? { type, id, uid: u, reason } : { type, uid: u, reason })),
+      baselineIds,
+      credits: currentCredits,
+      remedialCredits,
+      totalLoad: totalLoadCredits(),
+      hardCount,
+      target,
+      projectedCredits
+    };
+  }
+
+  function applyAutoRecommendation(silent = false) {
+    const rec = generateRecommendation();
+    STATE.plannedItems = rec.items;
+    STATE.recommendedBaselineIds = rec.baselineIds;
+    STATE.hasCustomizedSchedule = false;
+    saveState();
+    if (!silent) {
+      const remNote = rec.remedialCredits > 0 ? ` + ${rec.remedialCredits} استدراكي` : '';
+      showToast(`تم اقتراح جدول متوازن (${rec.credits} ساعة${remNote} · ${rec.items.length} مواد/خانات).`, 'success');
+    }
+  }
+
+  function fillRemainingAutomatically() {
+    const rec = generateRecommendation({ existingItems: STATE.plannedItems });
+    const addedCount = rec.items.length - STATE.plannedItems.length;
+    STATE.plannedItems = rec.items;
+    // Merge new auto-recommended major course IDs into baseline
+    STATE.recommendedBaselineIds = [...new Set([...STATE.recommendedBaselineIds, ...rec.baselineIds])];
+    STATE.hasCustomizedSchedule = true;
+    saveState();
+    renderPlannerTab();
+    if (addedCount > 0) {
+      showToast(`تمت إضافة ${addedCount} مواد/خانات مكملة تلقائياً مع الحفاظ على اختياراتك اليدوية.`, 'success');
+    } else {
+      showToast('الجدول مكتمل ضمن الحدود المتوازنة حالياً.', 'info');
+    }
+  }
+
+  // ---- Multi-Semester Roadmap Simulator ----
+  function simulateRoadmap() {
+    const simCompleted = new Set([...STATE.completedIds, ...STATE.inProgressIds]);
+    let simUniUsed = STATE.uniCompleted + STATE.uniInProgress;
+    let simElecUsed = STATE.elecCompleted + STATE.elecInProgress;
+    const planId = STATE.planId;
+    const summerIntent = STATE.summerIntent;
+    const transferMode = STATE.transferMode;
+    // Assume computer remedial is cleared after first simulated semester if needed
+    const simRemedial = { ...STATE.remedialDone };
+
+    const terms = [];
+    const termCycle = summerIntent ? ['regular_1', 'regular_2', 'summer'] : ['regular_1', 'regular_2'];
+    let startIdx = termCycle.indexOf(STATE.targetTerm);
+    if (startIdx < 0) startIdx = 0;
+
+    for (let step = 0; step < 16; step++) {
+      const remCourses = DATA.courses.filter((c) => !simCompleted.has(c.id));
+      const remUni = DATA.genericSlots.universityRequirement.count - simUniUsed;
+      const remElec = DATA.genericSlots.majorElective.count - simElecUsed;
+      if (remCourses.length === 0 && remUni <= 0 && remElec <= 0) break;
+
+      const tType = termCycle[(startIdx + step) % termCycle.length];
+      let items;
+      if (step === 0 && STATE.plannedItems.length > 0) {
+        items = STATE.plannedItems;
+      } else {
+        const rec = generateRecommendation({
+          planId,
+          termType: tType,
+          summerIntent,
+          transferMode,
+          completedIds: [...simCompleted],
+          inProgressIds: [],
+          uniUsed: simUniUsed,
+          elecUsed: simElecUsed,
+          placement: STATE.placement,
+          remedialDone: simRemedial
+        });
+        items = rec.items;
+      }
+
+      if (items.length === 0) break;
+      let semCredits = 0;
+      const rendered = [];
+      for (const it of items) {
+        if (it.type === 'course') {
+          const eff = getEffectiveCourse(it.id, planId);
+          if (!eff) continue;
+          semCredits += eff.credits;
+          simCompleted.add(eff.canonicalId);
+          rendered.push({ label: eff.name, code: eff.displayId, credits: eff.credits, difficulty: eff.difficulty });
+        } else if (it.type === 'uni') {
+          semCredits += 3;
+          simUniUsed++;
+          rendered.push({ label: 'متطلب جامعة', code: 'UNI', credits: 3, difficulty: 1.5 });
+        } else if (it.type === 'elec') {
+          semCredits += 3;
+          simElecUsed++;
+          rendered.push({ label: 'اختياري تخصص', code: 'ELEC', credits: 3, difficulty: 2.5 });
+        } else if (it.type === 'rem_comp') {
+          semCredits += 3;
+          simRemedial.computer = 'completed';
+          rendered.push({ label: 'أساسيات الحاسوب (استدراكي)', code: '1932099', credits: 3, difficulty: 1.5 });
+        } else if (it.type === 'rem_ar') {
+          semCredits += 3;
+          simRemedial.arabicDone = (simRemedial.arabicDone || 0) + 1;
+          rendered.push({ label: 'لغة عربية استدراكية', code: 'AR-REM', credits: 3, difficulty: 1.5 });
+        } else if (it.type === 'rem_en') {
+          semCredits += 3;
+          simRemedial.englishDone = (simRemedial.englishDone || 0) + 1;
+          rendered.push({ label: 'لغة إنجليزية استدراكية', code: 'EN-REM', credits: 3, difficulty: 1.5 });
+        }
+      }
+
+      terms.push({
+        index: step + 1,
+        termType: tType,
+        label: `الفصل القادم #${step + 1} · ${getTermDisplayLabel(tType)}`,
+        credits: semCredits,
+        items: rendered
+      });
+    }
+    return terms;
+  }
+
+  // ---- Smart Alerts Evaluator ----
+  function evaluateScheduleAlerts() {
+    const warnings = DATA.recommendationRules.warnings;
+    const target = getCreditTargetRange(STATE.targetTerm, STATE.summerIntent);
+    const hardThreshold = DATA.recommendationRules.hardThreshold;
+    const isSummer = STATE.targetTerm === 'summer';
+
+    const compSet = new Set(STATE.completedIds);
+    const progSet = new Set(STATE.inProgressIds);
+    const satisfied = new Set([...compSet, ...progSet]);
+    const stats = computeCreditStats();
+    const pStatus = getPlacementStatus();
+    const scheduledCourseIds = new Set(STATE.plannedItems.filter((x) => x.type === 'course').map((x) => x.id));
+
+    let totalCredits = 0; // credits counting toward 165
+    let remedialCredits = 0; // remedial load outside 165
+    let supportCount = 0;
+    let diffWeighted = 0;
+    const hardCourses = [];
+    const deferrableCourses = [];
+    const summerBlockedCourses = [];
+    const prereqIssues = [];
+    const plannedCounts = countPlannedByType(STATE.plannedItems);
+
+    for (const it of STATE.plannedItems) {
+      if (it.type === 'uni' || it.type === 'elec') {
+        const sm = getSupportMeta(it.type);
+        totalCredits += sm.credits;
+        supportCount++;
+        diffWeighted += sm.difficulty * sm.credits;
+      } else if (it.type === 'rem_comp' || it.type === 'rem_ar' || it.type === 'rem_en') {
+        const sm = getSupportMeta(it.type);
+        remedialCredits += sm.credits;
+        supportCount++;
+        diffWeighted += sm.difficulty * sm.credits;
+      } else if (it.type === 'course') {
+        const eff = getEffectiveCourse(it.id);
+        if (!eff) continue;
+        totalCredits += eff.credits;
+        diffWeighted += eff.difficulty * eff.credits;
+        if (eff.difficulty >= hardThreshold) hardCourses.push(eff);
+        if (eff.deferrable) deferrableCourses.push(eff);
+        if (isSummer && eff.regularSemOnly) summerBlockedCourses.push(eff);
+
+        const elig = checkCourseEligibility(eff.canonicalId, {
+          planId: STATE.planId,
+          completedSet: compSet,
+          inProgressSet: progSet,
+          projectedCredits: stats.totalProjected,
+          computerCleared: pStatus.computerCleared,
+          termType: STATE.targetTerm,
+          scheduledSet: scheduledCourseIds
+        });
+        if (elig.status === 'locked' && !(isSummer && eff.regularSemOnly)) {
+          prereqIssues.push({ eff, reasons: elig.reasons });
+        }
+      }
+    }
+
+    const totalLoad = totalCredits + remedialCredits;
+    const avgDiff = totalLoad > 0 ? +(diffWeighted / totalLoad).toFixed(2) : 0;
+    const alerts = [];
+
+    // 1. Graduation projects in summer (hard rule)
+    if (summerBlockedCourses.length > 0) {
+      alerts.push({
+        level: 'danger',
+        icon: '⛔',
+        title: 'حظر الفصل الصيفي',
+        text: `${warnings.projectSummerBlock} (${summerBlockedCourses.map((c) => c.name).join('، ')})`
+      });
+    }
+
+    // 2. Hard courses limit
+    if (isSummer && hardCourses.length >= 1) {
+      alerts.push({
+        level: 'danger',
+        icon: '🔥',
+        title: 'مادة صعبة في الفصل الصيفي',
+        text: `الفصل الصيفي قصير ومكثف؛ لا يُنصح بأي مادة صعوبة 4–5 فيه (${hardCourses.map((c) => `${c.name} [${c.difficulty}]`).join('، ')}).`
+      });
+    } else if (!isSummer && hardCourses.length >= 2) {
+      alerts.push({
+        level: 'danger',
+        icon: '⚠️',
+        title: 'تحذير صعوبة عالية',
+        text: `${warnings.twoHard} اخترت حالياً: ${hardCourses.map((c) => `${c.name} (${c.difficulty})`).join(' + ')}.`
+      });
+    }
+
+    // 3. Extra load / Under load (based on total study load including remedial)
+    if (totalLoad > target.max) {
+      alerts.push({
+        level: 'warn',
+        icon: '📈',
+        title: `عبء ساعات إضافي (${totalLoad} من ${target.max}${remedialCredits > 0 ? ` — يشمل ${remedialCredits} استدراكي` : ''})`,
+        text: warnings.extraCourse
+      });
+    } else if (totalLoad > 0 && totalLoad < target.min) {
+      alerts.push({
+        level: 'info',
+        icon: 'ℹ️',
+        title: `أقل من النطاق المقترح (${totalLoad} / ${target.min}–${target.max})`,
+        text: 'يمكنك الضغط على «إكمال المتبقي تلقائياً» أو إضافة مواد متاحة/متطلبات للوصول للعبء المتوازن.'
+      });
+    }
+
+    // 3b. Support balance notice (prevent filling entire semester with non-major items)
+    const maxSup = isSummer ? SUPPORT_BALANCE_RULES.maxSupportSummer : SUPPORT_BALANCE_RULES.maxSupportRegular;
+    const majorLeftUnplanned = DATA.courses.filter((c) => !satisfied.has(c.id) && !scheduledCourseIds.has(c.id) && !c.deferrable).length;
+    if (supportCount > maxSup && majorLeftUnplanned >= 3) {
+      alerts.push({
+        level: 'warn',
+        icon: '⚖️',
+        title: `تركّز مرتفع للمتطلبات/الاستدراكي (${supportCount} خانات)`,
+        text: `يفضّل الاكتفاء بـ 1–2 مادة من (متطلبات الجامعة / اختياري التخصص / الاستدراكي) في الفصل الواحد حتى لا يتأخر مسار التخصص.`
+      });
+    }
+
+    // 4. Dropped bottleneck alert
+    const droppedBottlenecks = STATE.recommendedBaselineIds
+      .filter((id) => !scheduledCourseIds.has(id) && !satisfied.has(id))
+      .map((id) => {
+        const eff = getEffectiveCourse(id);
+        const remDown = getRemainingDownstreamCount(id, satisfied);
+        return eff && remDown >= 3 ? { eff, remDown } : null;
+      })
+      .filter(Boolean);
+
+    if (droppedBottlenecks.length > 0) {
+      const list = droppedBottlenecks.map((d) => `${d.eff.name} (تفتح ${d.remDown} مواد)`).join('، ');
+      alerts.push({
+        level: 'warn',
+        icon: '⛓️',
+        title: 'تنبيه حذف مادة حرجة',
+        text: `${warnings.droppedBottleneck} المواد المحذوفة: ${list}.`
+      });
+    }
+
+    // 5. Deferrable courses notice
+    if (deferrableCourses.length > 0) {
+      alerts.push({
+        level: 'info',
+        icon: '⏳',
+        title: 'ملاحظة مواد قابلة للتأجيل',
+        text: `${warnings.deferrableNotice} (${deferrableCourses.map((c) => c.name).join('، ')}).`
+      });
+    }
+
+    // 6. Prerequisite / corequisite / clearance issues
+    for (const issue of prereqIssues) {
+      alerts.push({
+        level: 'danger',
+        icon: '🔒',
+        title: `تعارض متطلب في: ${issue.eff.name}`,
+        text: issue.reasons.join(' | ')
+      });
+    }
+
+    // 7. Unscheduled remedial languages / computer note (only if still not added to schedule)
+    const unschedComp = pStatus.computerNeedsSchedule && plannedCounts.rem_comp === 0;
+    const unschedAr = Math.max(0, pStatus.arRemaining - plannedCounts.rem_ar);
+    const unschedEn = Math.max(0, pStatus.engRemaining - plannedCounts.rem_en);
+    if (stats.totalProjected < 72 && (unschedComp || unschedAr > 0 || unschedEn > 0)) {
+      const parts = [];
+      if (unschedComp) parts.push('أساسيات الحاسوب 1932099 (لفك قفل 0907101)');
+      if (unschedAr > 0) parts.push(`${unschedAr} مادة عربي`);
+      if (unschedEn > 0) parts.push(`${unschedEn} مادة إنجليزي`);
+      alerts.push({
+        level: 'info',
+        icon: '📚',
+        title: 'مواد استدراكية متبقية (خارج الـ 165 ساعة)',
+        text: `لم تُضف بعد لهذا الفصل: ${parts.join('، ')}. يمكنك إضافتها من تبويب «المتطلبات والاستدراكي» أو بالأزرار السريعة.`
+      });
+    }
+
+    // 8. Positive balanced confirmation
+    if (
+      totalLoad >= target.min &&
+      totalLoad <= target.max &&
+      hardCourses.length <= target.maxHard &&
+      summerBlockedCourses.length === 0 &&
+      prereqIssues.length === 0 &&
+      droppedBottlenecks.length === 0
+    ) {
+      alerts.push({
+        level: 'success',
+        icon: '✅',
+        title: 'جدول متوازن ومناسب!',
+        text: `العبء الكلي (${totalLoad} ساعة${remedialCredits > 0 ? `، منها ${totalCredits} ضمن الخطة و${remedialCredits} استدراكي` : ''}) ضمن النطاق (${target.min}–${target.max}) وعدد المواد الصعبة (${hardCourses.length}/${target.maxHard}) مثالي.`
+      });
+    }
+
+    // Total unique downstream unlocked by this schedule
+    const unlockedBySchedule = new Set();
+    for (const id of scheduledCourseIds) {
+      for (const d of ALL_DOWNSTREAM.get(id) || []) {
+        if (!satisfied.has(d) && !scheduledCourseIds.has(d)) unlockedBySchedule.add(d);
+      }
+    }
+
+    return {
+      alerts,
+      totalCredits,
+      remedialCredits,
+      totalLoad,
+      avgDiff,
+      hardCount: hardCourses.length,
+      supportCount,
+      target,
+      unlockedCount: unlockedBySchedule.size
+    };
+  }
+
+  // ---- Navigation & Header ----
+  function updateHeader() {
+    const plan = getActivePlan();
+    const stats = computeCreditStats();
+    const planBadge = document.getElementById('header-plan-badge');
+    const progBadge = document.getElementById('header-progress-badge');
+    const transBadge = document.getElementById('header-transfer-badge');
+    const totalEl = document.getElementById('header-total-credits');
+
+    if (totalEl) totalEl.textContent = stats.totalPlan;
+    if (planBadge) planBadge.textContent = STATE.planId === '2019' ? 'خطة 2019' : 'خطة 2024/2025';
+    if (progBadge) progBadge.textContent = `${stats.totalCompleted} / ${stats.totalPlan} ساعة`;
+    if (transBadge) transBadge.classList.toggle('hidden', !STATE.transferMode);
+
+    // Context test-case banner
+    const banner = document.getElementById('testcase-banner');
+    const bannerText = document.getElementById('testcase-banner-text');
+    if (banner && bannerText) {
+      if (STATE.testCaseMeta) {
+        banner.classList.remove('hidden');
+        bannerText.textContent = `🧪 حالة اختبار نشطة: ${STATE.testCaseMeta.label}`;
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+  }
+
+  function switchTab(tabName) {
+    // Only visible tabs are reachable from UI; sample-path logic stays active in background
+    const valid = ['setup', 'courses', 'planner', 'tree'];
+    if (!valid.includes(tabName)) tabName = 'setup';
+    UI.activeTab = tabName;
+
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      const isAct = btn.dataset.tab === tabName;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    document.querySelectorAll('.mobile-tab').forEach((btn) => {
+      const isAct = btn.dataset.tab === tabName;
+      btn.classList.toggle('active', isAct);
+      if (isAct) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('.tab-panel').forEach((sec) => {
+      const isAct = sec.id === `panel-${tabName}`;
+      sec.classList.toggle('active', isAct);
+      sec.hidden = !isAct;
+    });
+
+    if (history.replaceState) {
+      history.replaceState(null, '', `#${tabName}`);
+    }
+
+    renderActiveTab();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function renderActiveTab() {
+    updateHeader();
+    switch (UI.activeTab) {
+      case 'setup': renderSetupTab(); break;
+      case 'courses': renderCoursesTab(); break;
+      case 'planner': renderPlannerTab(); break;
+      case 'tree':
+        renderTreeTab();
+        requestAnimationFrame(() => requestAnimationFrame(drawTreeEdges));
+        break;
+    }
+  }
+
+  // ---- TAB 1: SETUP ----
+  function renderSetupTab() {
+    const container = document.getElementById('panel-setup');
+    const plan = getActivePlan();
+    const stats = computeCreditStats();
+    const pStatus = getPlacementStatus();
+    const regularTarget = STATE.summerIntent
+      ? DATA.recommendationRules.regularCreditsWithSummer
+      : DATA.recommendationRules.regularCreditsWithoutSummer;
+    const summerTarget = DATA.recommendationRules.summerCredits;
+
+    const overridesHtml = (() => {
+      const ovs = Object.entries(plan.overrides || {});
+      if (ovs.length === 0) {
+        return `<div class="overrides-box"><strong>تعديلات خطة 2024/2025:</strong> تعتمد الأرقام والساعات الأساسية، وشرط ساعات التدريب الميداني هو <strong>${plan.trainingMinCredits} ساعة</strong> معتمدة.</div>`;
+      }
+      const items = ovs.map(([canonId, ov]) => {
+        const base = COURSE_MAP.get(canonId);
+        const bits = [];
+        if (ov.displayId && ov.displayId !== canonId) bits.push(`الرقم البديل: <code>${escapeHtml(ov.displayId)}</code> بدلاً من <code>${escapeHtml(canonId)}</code>`);
+        if (ov.credits !== undefined) bits.push(`الساعات: <strong>${ov.credits}</strong> (بدلاً من ${base.credits})`);
+        if (ov.minCredits !== undefined) bits.push(`شرط الفتح: <strong>${ov.minCredits} ساعة</strong>`);
+        return `<li><strong>${escapeHtml(base.name)}:</strong> ${bits.join(' · ')}</li>`;
+      }).join('');
+      return `
+        <div class="overrides-box">
+          <strong>التعديلات المطبّقة تلقائياً لخطة 2019 (overrides):</strong>
+          <ul class="overrides-list">${items}</ul>
+        </div>
+      `;
+    })();
+
+    const planCardsHtml = Object.entries(DATA.plans).map(([pid, p]) => {
+      const selected = STATE.planId === pid;
+      return `
+        <button type="button" class="choice-card ${selected ? 'selected' : ''}" data-action="select-plan" data-plan-id="${escapeHtml(pid)}" aria-pressed="${selected}">
+          <div class="choice-card-head">
+            <span class="choice-card-title">${escapeHtml(p.label)}</span>
+            <span class="choice-radio-dot" aria-hidden="true"></span>
+          </div>
+          <p class="muted-text">شرط التدريب الميداني: <strong>${p.trainingMinCredits} ساعة معتمدة</strong></p>
+          <div class="credit-split-mini">
+            <div class="split-cell"><strong>${p.creditSplit.university}</strong><span>جامعة</span></div>
+            <div class="split-cell"><strong>${p.creditSplit.college}</strong><span>كلية</span></div>
+            <div class="split-cell"><strong>${p.creditSplit.majorMandatory}</strong><span>تخصص إجباري</span></div>
+            <div class="split-cell"><strong>${p.creditSplit.majorElective}</strong><span>اختياري</span></div>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    const placementHtml = ['english', 'arabic', 'computer'].map((examKey) => {
+      const exam = plan.placementExams[examKey];
+      const optionsHtml = exam.options.map((opt) =>
+        `<option value="${escapeHtml(opt.key)}" ${STATE.placement[examKey] === opt.key ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`
+      ).join('');
+      let statusLine = '';
+      if (examKey === 'computer') {
+        statusLine = pStatus.needsComputerRemedial
+          ? (pStatus.computerCleared
+            ? `<div class="exam-status-alert badge-done">✅ تم إنهاء أساسيات الحاسوب 1932099 — مادة 0907101 مفتوحة.</div>`
+            : `<div class="exam-status-alert badge-danger">🔒 تم قفل المهارات الحاسوبية (0907101) حتى إنهاء 1932099.</div>`)
+          : `<div class="exam-status-alert badge-done">✅ معفي من 1932099 — مادة 0907101 متاحة مباشرة.</div>`;
+      } else if (examKey === 'english') {
+        statusLine = pStatus.engTotal > 0
+          ? `<div class="exam-status-alert badge-defer">مسار منفصل (خارج الـ 165): ${pStatus.engTotal} مادة خلال أول سنتين.</div>`
+          : `<div class="exam-status-alert badge-done">✅ إعفاء كامل من مسار اللغة الإنجليزية.</div>`;
+      } else {
+        statusLine = pStatus.arTotal > 0
+          ? `<div class="exam-status-alert badge-defer">مسار منفصل (خارج الـ 165): ${pStatus.arTotal} مادة خلال أول سنتين.</div>`
+          : `<div class="exam-status-alert badge-done">✅ إعفاء كامل من مسار اللغة العربية.</div>`;
+      }
+
+      return `
+        <div class="exam-box">
+          <div>
+            <h3 class="exam-box-title">${escapeHtml(exam.label)}</h3>
+            <span class="exam-id">رقم الامتحان: <code>${escapeHtml(exam.examId)}</code></span>
+          </div>
+          <select class="form-select" data-action="placement-change" data-exam="${examKey}" aria-label="${escapeHtml(exam.label)}">
+            ${optionsHtml}
+          </select>
+          ${statusLine}
+          ${exam.note ? `<p class="exam-note">${escapeHtml(exam.note)}</p>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    container.innerHTML = `
+      <div class="setup-hero">
+        <div>
+          <h2>أهلاً بك في مخطط الهندسة الصناعية 🎓</h2>
+          <p>أداة تفاعلية ذكية لمساعدتك على اختيار جدولك الدراسي القادم في الجامعة الأردنية بتوازن يحمي معدلك التراكمي ويمنع تأخير التخرج.</p>
+        </div>
+        <div class="setup-hero-stats">
+          <div class="hero-stat"><strong>${stats.totalCompleted}</strong><span>ساعة منجزة</span></div>
+          <div class="hero-stat"><strong>${stats.remainingCredits}</strong><span>متبقية للتخرج</span></div>
+          <div class="hero-stat"><strong>${plan.trainingMinCredits}</strong><span>ساعة للتدريب</span></div>
+        </div>
+      </div>
+
+      <div class="setup-grid">
+        <!-- Step 1: Plan Selection -->
+        <article class="card setup-card-full">
+          <h2 class="card-title"><span class="step-badge">1</span> اختر الخطة الدراسية</h2>
+          <div class="plan-options">${planCardsHtml}</div>
+          ${overridesHtml}
+        </article>
+
+        <!-- Step 2: Placement Exams -->
+        <article class="card setup-card-full">
+          <h2 class="card-title"><span class="step-badge">2</span> نتائج امتحانات المستوى الثلاثة</h2>
+          <p class="muted-text" style="margin-bottom: 12px;">تُطبّق القيود تلقائياً: عند عدم النجاح بالحاسوب تُقفل مادة <code>0907101</code>، وتُعرض مواد العربي والإنجليزي المتبقية بمسار منفصل خارج الـ 165 ساعة.</p>
+          <div class="placement-grid">${placementHtml}</div>
+        </article>
+
+        <!-- Step 3: Summer Intent & Target Term -->
+        <article class="card">
+          <h2 class="card-title"><span class="step-badge">3</span> الفصل الصيفي ونوع الفصل القادم</h2>
+          <label class="switch-row ${STATE.summerIntent ? 'active' : ''}" for="toggle-summer-intent">
+            <div class="switch-text">
+              <strong>هل تنوي التسجيل بالفصل الصيفي؟</strong>
+              <span>${STATE.summerIntent
+                ? `نعم: اقتراح ${regularTarget.min}–${regularTarget.max} ساعة عادي و ${summerTarget.min}–${summerTarget.max} صيفي.`
+                : `لا: اقتراح ${regularTarget.min}–${regularTarget.max} ساعة بالفصل العادي.`
+              }</span>
+            </div>
+            <span class="toggle-switch">
+              <input type="checkbox" id="toggle-summer-intent" ${STATE.summerIntent ? 'checked' : ''} />
+              <span class="toggle-slider"></span>
+            </span>
+          </label>
+
+          <div style="margin-top: 14px;">
+            <label class="muted-text" style="display:block; font-weight:700; margin-bottom:8px;">ما نوع الفصل الذي تخطط له حالياً؟</label>
+            <div class="segmented-group">
+              <button type="button" class="seg-btn ${STATE.targetTerm === 'regular_1' ? 'active' : ''}" data-action="set-target-term" data-term="regular_1">فصل أول (عادي)</button>
+              <button type="button" class="seg-btn ${STATE.targetTerm === 'regular_2' ? 'active' : ''}" data-action="set-target-term" data-term="regular_2">فصل ثانٍ (عادي)</button>
+              <button type="button" class="seg-btn ${STATE.targetTerm === 'summer' ? 'active' : ''}" data-action="set-target-term" data-term="summer">فصل صيفي</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Step 4: Transfer Student Mode -->
+        <article class="card">
+          <h2 class="card-title"><span class="step-badge">4</span> وضع خاص للطلاب المحوّلين</h2>
+          <label class="switch-row ${STATE.transferMode ? 'transfer-active' : ''}" for="toggle-transfer-mode">
+            <div class="switch-text">
+              <strong>تفعيل وضع الطالب المحوّل</strong>
+              <span>يُبرز مواد «عنق الزجاجة» التي تفتح أكبر عدد من المواد اللاحقة في القائمة والجدول والشجرة، ويرفع أولويتها بالمحرك.</span>
+            </div>
+            <span class="toggle-switch purple">
+              <input type="checkbox" id="toggle-transfer-mode" ${STATE.transferMode ? 'checked' : ''} />
+              <span class="toggle-slider"></span>
+            </span>
+          </label>
+
+          <div class="overrides-box" style="margin-top: 14px;">
+            <strong>أبرز مواد عنق الزجاجة حالياً في الخطة:</strong>
+            <div class="inspector-chip-list" style="margin-top: 8px;">
+              ${getTopBottlenecks(5).map(({ eff, remDown }) =>
+                `<span class="badge badge-bottleneck">${escapeHtml(eff.name)} · يفتح ${remDown}</span>`
+              ).join('')}
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="setup-cta-bar card card-tint">
+        <div>
+          <strong>جاهز للخطوة التالية؟</strong>
+          <p class="muted-text">حدّد المواد التي أنجزتها أو المسجلة حالياً لتفعيل محرك الاقتراح الذكي والشجرة التفاعلية.</p>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-lg" data-action="go-tab" data-tab="courses">حفظ والمتابعة لاختيار المواد ←</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function getTopBottlenecks(limit = 5) {
+    const satisfied = new Set([...STATE.completedIds, ...STATE.inProgressIds]);
+    return DATA.courses
+      .filter((c) => !satisfied.has(c.id))
+      .map((c) => ({ eff: getEffectiveCourse(c.id), remDown: getRemainingDownstreamCount(c.id, satisfied) }))
+      .sort((a, b) => b.remDown - a.remDown)
+      .slice(0, limit);
+  }
+
+  // ---- TAB 2: COURSES CHECKLIST ----
+  function renderCoursesTab() {
+    const container = document.getElementById('panel-courses');
+    const stats = computeCreditStats();
+    const pStatus = getPlacementStatus();
+    const compSet = new Set(STATE.completedIds);
+    const progSet = new Set(STATE.inProgressIds);
+    const satisfied = new Set([...compSet, ...progSet]);
+
+    // Remedial track card (if needed)
+    let remedialHtml = '';
+    if (pStatus.needsComputerRemedial || pStatus.arTotal > 0 || pStatus.engTotal > 0) {
+      const items = [];
+      if (pStatus.needsComputerRemedial) {
+        const st = STATE.remedialDone.computer;
+        items.push(`
+          <button type="button" class="remedial-item ${st === 'completed' ? 'done' : st === 'in_progress' ? 'progress' : ''}" data-action="cycle-remedial-computer">
+            <span>${st === 'completed' ? '✅' : st === 'in_progress' ? '🔄' : '🔒'}</span>
+            <span>أساسيات الحاسوب (1932099) — ${st === 'completed' ? 'منجزة (تم فتح 0907101)' : st === 'in_progress' ? 'مسجلة حالياً' : 'غير منجزة (انقر للتحديث)'}</span>
+          </button>
+        `);
+      }
+      for (let i = 1; i <= pStatus.arTotal; i++) {
+        const done = i <= (STATE.remedialDone.arabicDone || 0);
+        items.push(`
+          <button type="button" class="remedial-item ${done ? 'done' : ''}" data-action="toggle-remedial-lang" data-lang="arabic" data-idx="${i}">
+            <span>${done ? '✅' : '⬜'}</span>
+            <span>عربي استدراكي ${i} (خارج الـ 165)</span>
+          </button>
+        `);
+      }
+      for (let i = 1; i <= pStatus.engTotal; i++) {
+        const done = i <= (STATE.remedialDone.englishDone || 0);
+        items.push(`
+          <button type="button" class="remedial-item ${done ? 'done' : ''}" data-action="toggle-remedial-lang" data-lang="english" data-idx="${i}">
+            <span>${done ? '✅' : '⬜'}</span>
+            <span>إنجليزي استدراكي ${i} (خارج الـ 165)</span>
+          </button>
+        `);
+      }
+      remedialHtml = `
+        <article class="card remedial-card">
+          <h3 class="card-title">📚 مسار امتحانات المستوى والاستدراكي (خارج الـ 165 ساعة)</h3>
+          <p class="muted-text">تُنزل مواد العربي والإنجليزي خلال أول سنتين، ويُشترط إنهاء <code>1932099</code> لفك قفل <code>0907101</code>.</p>
+          <div class="remedial-list">${items.join('')}</div>
+        </article>
+      `;
+    }
+
+    // Filter & sort courses
+    const q = UI.search.trim().toLowerCase();
+    const list = DATA.courses
+      .map((c) => {
+        const eff = getEffectiveCourse(c.id);
+        const elig = checkCourseEligibility(c.id, {
+          planId: STATE.planId,
+          completedSet: compSet,
+          inProgressSet: progSet,
+          projectedCredits: stats.totalProjected,
+          computerCleared: pStatus.computerCleared,
+          termType: 'regular_1',
+          allowCoreqWithEligible: true
+        });
+        const remDown = getRemainingDownstreamCount(c.id, satisfied);
+        return { eff, elig, remDown, year: getSuggestedYear(eff.suggested) };
+      })
+      .filter(({ eff, elig, remDown, year }) => {
+        if (UI.filterYear !== 'all' && String(year) !== UI.filterYear) return false;
+        if (UI.filterCategory !== 'all' && eff.category !== UI.filterCategory) return false;
+        if (UI.filterStatus === 'completed' && elig.status !== 'completed') return false;
+        if (UI.filterStatus === 'in_progress' && elig.status !== 'in_progress') return false;
+        if (UI.filterStatus === 'available' && elig.status !== 'available') return false;
+        if (UI.filterStatus === 'locked' && elig.status !== 'locked') return false;
+        if (UI.filterStatus === 'deferrable' && !eff.deferrable) return false;
+        if (UI.filterStatus === 'bottleneck' && remDown < 4) return false;
+        if (q) {
+          const hay = [eff.name, eff.displayId, eff.canonicalId, ...eff.otherIds].join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+    list.sort((a, b) => {
+      if (UI.sortBy === 'bottleneck') return b.remDown - a.remDown || getTermRank(a.eff.suggested) - getTermRank(b.eff.suggested);
+      if (UI.sortBy === 'difficulty') return b.eff.difficulty - a.eff.difficulty;
+      if (UI.sortBy === 'credits') return b.eff.credits - a.eff.credits;
+      return getTermRank(a.eff.suggested) - getTermRank(b.eff.suggested);
+    });
+
+    // Group by year if sorted by suggested
+    let coursesBodyHtml = '';
+    if (list.length === 0) {
+      coursesBodyHtml = `<div class="card empty-state"><strong>لا توجد مواد مطابقة للبحث أو التصفية.</strong>جرّب مسح نص البحث أو تغيير الفلتر.</div>`;
+    } else if (UI.sortBy === 'suggested') {
+      const byYear = new Map();
+      for (const row of list) {
+        if (!byYear.has(row.year)) byYear.set(row.year, []);
+        byYear.get(row.year).push(row);
+      }
+      for (const [yr, rows] of [...byYear.entries()].sort((a, b) => a[0] - b[0])) {
+        const doneCount = rows.filter((r) => r.elig.status === 'completed').length;
+        coursesBodyHtml += `
+          <div class="courses-year-group">
+            <div class="year-group-header">
+              <h3 class="year-group-title">${YEAR_LABELS[yr] || `السنة ${yr}`}</h3>
+              <span class="badge badge-neutral">${doneCount} / ${rows.length} منجزة</span>
+            </div>
+            <div class="courses-grid">${rows.map(renderCourseChecklistCard).join('')}</div>
+          </div>
+        `;
+      }
+    } else {
+      coursesBodyHtml = `<div class="courses-grid">${list.map(renderCourseChecklistCard).join('')}</div>`;
+    }
+
+    container.innerHTML = `
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">اختيار المواد المنجزة والمسجلة حالياً</h2>
+          <p class="section-sub">انقر لتحديد حالة كل مادة. تتم مطابقة الأرقام البديلة (<code>altIds</code>) تلقائياً بين خطتي 2019 و2024/2025 لمنع التكرار.</p>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="go-tab" data-tab="planner">عرض الجدول المقترح ←</button>
+      </div>
+
+      <!-- KPI Summary -->
+      <div class="kpi-grid">
+        <div class="kpi-card kpi-good">
+          <div class="kpi-label">الساعات المنجزة</div>
+          <div class="kpi-value"><span class="ltr-num">${stats.totalCompleted} / ${stats.totalPlan}</span></div>
+          <div class="kpi-sub">نسبة الإنجاز: ${stats.pctCompleted}%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">المسجلة حالياً (هذا الفصل)</div>
+          <div class="kpi-value"><span class="ltr-num">${stats.totalInProgress}</span></div>
+          <div class="kpi-sub">ساعات متوقعة بعد الحالي: ${stats.totalProjected}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">الساعات المتبقية للتخرج</div>
+          <div class="kpi-value"><span class="ltr-num">${stats.remainingCredits}</span></div>
+          <div class="kpi-sub">من أصل 165 ساعة معتمدة</div>
+        </div>
+        <div class="kpi-card ${stats.totalProjected >= getActivePlan().trainingMinCredits ? 'kpi-good' : ''}">
+          <div class="kpi-label">أهلية التدريب الميداني</div>
+          <div class="kpi-value"><span class="ltr-num">${stats.totalProjected} / ${getActivePlan().trainingMinCredits}</span></div>
+          <div class="kpi-sub">${stats.totalProjected >= getActivePlan().trainingMinCredits ? '✅ مؤهل للتدريب' : `متبقي ${getActivePlan().trainingMinCredits - stats.totalProjected} ساعة`}</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 18px;">
+        <div style="display:flex; justify-content:space-between; font-size:0.84rem; font-weight:700; margin-bottom:6px;">
+          <span>التقدم الكلي نحو التخرج</span>
+          <span>${stats.pctCompleted}% منجز (${stats.pctProjected}% مع المسجّل حالياً)</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill done" style="width:${stats.pctCompleted}%"></div>
+        </div>
+        <div class="cat-progress-grid">
+          <div class="cat-prog-item">
+            <div class="cat-prog-head"><span>متطلب جامعة</span><span class="ltr-num">${stats.uniComp + stats.uniProg}/${stats.split.university}</span></div>
+            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.round(((stats.uniComp + stats.uniProg) / stats.split.university) * 100))}%"></div></div>
+          </div>
+          <div class="cat-prog-item">
+            <div class="cat-prog-head"><span>متطلب كلية</span><span class="ltr-num">${stats.collegeComp + stats.collegeProg}/${stats.split.college}</span></div>
+            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.round(((stats.collegeComp + stats.collegeProg) / stats.split.college) * 100))}%"></div></div>
+          </div>
+          <div class="cat-prog-item">
+            <div class="cat-prog-head"><span>تخصص إجباري</span><span class="ltr-num">${stats.majorComp + stats.majorProg}/${stats.split.majorMandatory}</span></div>
+            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.round(((stats.majorComp + stats.majorProg) / stats.split.majorMandatory) * 100))}%"></div></div>
+          </div>
+          <div class="cat-prog-item">
+            <div class="cat-prog-head"><span>اختياري تخصص</span><span class="ltr-num">${stats.elecComp + stats.elecProg}/${stats.split.majorElective}</span></div>
+            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.round(((stats.elecComp + stats.elecProg) / stats.split.majorElective) * 100))}%"></div></div>
+          </div>
+        </div>
+      </div>
+
+      ${remedialHtml}
+
+      <!-- University & Major Electives Steppers -->
+      <div class="steppers-row">
+        <div class="card stepper-card">
+          <div class="stepper-info">
+            <strong>متطلبات الجامعة (من أصل 9 مواد)</strong>
+            <span>كل مادة = 3 ساعات (المجموع 27 ساعة). المتبقي: ${9 - STATE.uniCompleted - STATE.uniInProgress}</span>
+          </div>
+          <div class="stepper-controls">
+            <div class="stepper-pair">
+              <span class="stepper-pair-label">منجزة</span>
+              <div class="stepper-box">
+                <button type="button" data-action="step-generic" data-kind="uni" data-field="completed" data-delta="-1" aria-label="إنقاص متطلبات الجامعة المنجزة" ${STATE.uniCompleted <= 0 ? 'disabled' : ''}>−</button>
+                <output>${STATE.uniCompleted}</output>
+                <button type="button" data-action="step-generic" data-kind="uni" data-field="completed" data-delta="1" aria-label="زيادة متطلبات الجامعة المنجزة" ${STATE.uniCompleted + STATE.uniInProgress >= 9 ? 'disabled' : ''}>+</button>
+              </div>
+            </div>
+            <div class="stepper-pair">
+              <span class="stepper-pair-label">مسجلة حالياً</span>
+              <div class="stepper-box">
+                <button type="button" data-action="step-generic" data-kind="uni" data-field="inProgress" data-delta="-1" aria-label="إنقاص متطلبات الجامعة المسجلة" ${STATE.uniInProgress <= 0 ? 'disabled' : ''}>−</button>
+                <output>${STATE.uniInProgress}</output>
+                <button type="button" data-action="step-generic" data-kind="uni" data-field="inProgress" data-delta="1" aria-label="زيادة متطلبات الجامعة المسجلة" ${STATE.uniCompleted + STATE.uniInProgress >= 9 ? 'disabled' : ''}>+</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card stepper-card">
+          <div class="stepper-info">
+            <strong>اختياري التخصص (من أصل 6 مواد)</strong>
+            <span>كل مادة = 3 ساعات (المجموع 18 ساعة). المتبقي: ${6 - STATE.elecCompleted - STATE.elecInProgress}</span>
+          </div>
+          <div class="stepper-controls">
+            <div class="stepper-pair">
+              <span class="stepper-pair-label">منجزة</span>
+              <div class="stepper-box">
+                <button type="button" data-action="step-generic" data-kind="elec" data-field="completed" data-delta="-1" aria-label="إنقاص اختياري التخصص المنجز" ${STATE.elecCompleted <= 0 ? 'disabled' : ''}>−</button>
+                <output>${STATE.elecCompleted}</output>
+                <button type="button" data-action="step-generic" data-kind="elec" data-field="completed" data-delta="1" aria-label="زيادة اختياري التخصص المنجز" ${STATE.elecCompleted + STATE.elecInProgress >= 6 ? 'disabled' : ''}>+</button>
+              </div>
+            </div>
+            <div class="stepper-pair">
+              <span class="stepper-pair-label">مسجلة حالياً</span>
+              <div class="stepper-box">
+                <button type="button" data-action="step-generic" data-kind="elec" data-field="inProgress" data-delta="-1" aria-label="إنقاص اختياري التخصص المسجل" ${STATE.elecInProgress <= 0 ? 'disabled' : ''}>−</button>
+                <output>${STATE.elecInProgress}</output>
+                <button type="button" data-action="step-generic" data-kind="elec" data-field="inProgress" data-delta="1" aria-label="زيادة اختياري التخصص المسجل" ${STATE.elecCompleted + STATE.elecInProgress >= 6 ? 'disabled' : ''}>+</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Search & Filter Toolbar -->
+      <div class="toolbar">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="courses-search" class="form-input" placeholder="ابحث باسم المادة أو الرقم أو الرقم البديل (altId)..." value="${escapeHtml(UI.search)}" />
+        </div>
+        <select id="filter-year" class="form-select" aria-label="تصفية حسب السنة">
+          <option value="all" ${UI.filterYear === 'all' ? 'selected' : ''}>كل السنوات</option>
+          <option value="1" ${UI.filterYear === '1' ? 'selected' : ''}>السنة الأولى</option>
+          <option value="2" ${UI.filterYear === '2' ? 'selected' : ''}>السنة الثانية</option>
+          <option value="3" ${UI.filterYear === '3' ? 'selected' : ''}>السنة الثالثة</option>
+          <option value="4" ${UI.filterYear === '4' ? 'selected' : ''}>السنة الرابعة</option>
+          <option value="5" ${UI.filterYear === '5' ? 'selected' : ''}>السنة الخامسة</option>
+        </select>
+        <select id="filter-category" class="form-select" aria-label="تصفية حسب المتطلب">
+          <option value="all" ${UI.filterCategory === 'all' ? 'selected' : ''}>كل الفئات</option>
+          <option value="college" ${UI.filterCategory === 'college' ? 'selected' : ''}>متطلبات الكلية</option>
+          <option value="major_mandatory" ${UI.filterCategory === 'major_mandatory' ? 'selected' : ''}>التخصص الإجباري</option>
+        </select>
+        <select id="filter-status" class="form-select" aria-label="تصفية حسب الحالة">
+          <option value="all" ${UI.filterStatus === 'all' ? 'selected' : ''}>كل الحالات</option>
+          <option value="available" ${UI.filterStatus === 'available' ? 'selected' : ''}>متاحة الآن</option>
+          <option value="locked" ${UI.filterStatus === 'locked' ? 'selected' : ''}>مغلقة</option>
+          <option value="completed" ${UI.filterStatus === 'completed' ? 'selected' : ''}>منجزة</option>
+          <option value="in_progress" ${UI.filterStatus === 'in_progress' ? 'selected' : ''}>مسجلة حالياً</option>
+          <option value="bottleneck" ${UI.filterStatus === 'bottleneck' ? 'selected' : ''}>عنق زجاجة</option>
+          <option value="deferrable" ${UI.filterStatus === 'deferrable' ? 'selected' : ''}>قابلة للتأجيل</option>
+        </select>
+        <select id="sort-courses" class="form-select" aria-label="ترتيب المواد">
+          <option value="suggested" ${UI.sortBy === 'suggested' ? 'selected' : ''}>ترتيب حسب الخطة</option>
+          <option value="bottleneck" ${UI.sortBy === 'bottleneck' ? 'selected' : ''}>الأكثر فتحاً للمواد</option>
+          <option value="difficulty" ${UI.sortBy === 'difficulty' ? 'selected' : ''}>الأعلى صعوبة</option>
+          <option value="credits" ${UI.sortBy === 'credits' ? 'selected' : ''}>الأعلى ساعات</option>
+        </select>
+      </div>
+
+      <div class="bulk-actions">
+        <button type="button" class="btn btn-sm btn-secondary" data-action="mark-year-done" data-year="1">تحديد السنة 1 منجزة</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-action="mark-year-done" data-year="2">تحديد سنتين (1+2) منجزة</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="clear-in-progress">إلغاء المسجّل حالياً</button>
+        <button type="button" class="btn btn-sm btn-danger-outline" data-action="clear-all-courses">مسح جميع المواد</button>
+      </div>
+
+      <div id="courses-list-wrap">${coursesBodyHtml}</div>
+    `;
+  }
+
+  function renderCourseChecklistCard({ eff, elig, remDown }) {
+    const diff = getDifficultyInfo(eff.difficulty);
+    const isComp = STATE.completedIds.includes(eff.canonicalId);
+    const isProg = STATE.inProgressIds.includes(eff.canonicalId);
+    const stateCls = isComp ? 'state-completed' : isProg ? 'state-in_progress' : elig.status === 'locked' ? 'state-locked' : 'state-none';
+    const isBN = remDown >= 4 && !isComp;
+    const altNote = eff.otherIds.length ? `<span class="badge badge-neutral" title="أرقام بديلة مطابقة">بديل: <span class="ltr-num">${escapeHtml(eff.otherIds.join('/'))}</span></span>` : '';
+
+    return `
+      <article class="course-card ${stateCls} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}">
+        <div class="course-top">
+          <div>
+            <span class="course-code">${escapeHtml(eff.displayId)} · ${TERM_LABELS[eff.suggested] || ''}</span>
+            <h4 class="course-name">${escapeHtml(eff.name)}</h4>
+          </div>
+          <span class="badge badge-neutral">${formatCreditsWord(eff.credits)}</span>
+        </div>
+
+        <div class="course-meta">
+          <span class="diff-badge ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
+          <span class="badge badge-neutral">${CATEGORY_LABELS[eff.category] || ''}</span>
+          ${isBN ? `<span class="badge badge-bottleneck">عنق زجاجة · يفتح ${remDown}</span>` : remDown > 0 && !isComp ? `<span class="badge badge-available">${formatCoursesWord(remDown)}</span>` : ''}
+          ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
+          ${eff.regularSemOnly ? `<span class="badge badge-danger">فصل عادي فقط</span>` : ''}
+          ${elig.status === 'locked' ? `<span class="badge badge-locked">مغلقة</span>` : ''}
+          ${altNote}
+        </div>
+
+        ${elig.status === 'locked' && elig.reasons.length ? `<p class="course-note">🔒 ${escapeHtml(elig.reasons[0])}</p>` : ''}
+        ${elig.coreqHint && elig.status === 'available' ? `<p class="course-note">🔗 ${escapeHtml(elig.coreqHint)}</p>` : ''}
+        ${eff.note && elig.status !== 'locked' ? `<p class="course-note">💡 ${escapeHtml(eff.note)}</p>` : ''}
+
+        <div class="course-state-bar" role="group" aria-label="حالة ${escapeHtml(eff.name)}">
+          <button type="button" class="state-btn ${!isComp && !isProg ? 'active-none' : ''}" data-action="set-course-state" data-id="${eff.canonicalId}" data-state="none">لم تُنجز</button>
+          <button type="button" class="state-btn ${isProg ? 'active-in_progress' : ''}" data-action="set-course-state" data-id="${eff.canonicalId}" data-state="in_progress">مسجلة حالياً</button>
+          <button type="button" class="state-btn ${isComp ? 'active-completed' : ''}" data-action="set-course-state" data-id="${eff.canonicalId}" data-state="completed">منجزة ✓</button>
+        </div>
+      </article>
+    `;
+  }
+
+  // ---- TAB 3: PLANNER ----
+  function renderPlannerTab() {
+    const container = document.getElementById('panel-planner');
+    // Auto-generate on first entry if empty and user hasn't explicitly customized
+    if (STATE.plannedItems.length === 0 && !STATE.hasCustomizedSchedule) {
+      applyAutoRecommendation(true);
+    }
+
+    const evalRes = evaluateScheduleAlerts();
+    const stats = computeCreditStats();
+    const pStatus = getPlacementStatus();
+    const compSet = new Set(STATE.completedIds);
+    const progSet = new Set(STATE.inProgressIds);
+    const satisfied = new Set([...compSet, ...progSet]);
+    const scheduledIds = new Set(STATE.plannedItems.filter((x) => x.type === 'course').map((x) => x.id));
+
+    const plannedCounts = countPlannedByType(STATE.plannedItems);
+    const uniRemainingToAdd = Math.max(0, DATA.genericSlots.universityRequirement.count - STATE.uniCompleted - STATE.uniInProgress - plannedCounts.uni);
+    const elecRemainingToAdd = Math.max(0, DATA.genericSlots.majorElective.count - STATE.elecCompleted - STATE.elecInProgress - plannedCounts.elec);
+    const remCompAvail = (pStatus.computerNeedsSchedule && plannedCounts.rem_comp === 0) ? 1 : 0;
+    const remArAvail = Math.max(0, pStatus.arRemaining - plannedCounts.rem_ar);
+    const remEnAvail = Math.max(0, pStatus.engRemaining - plannedCounts.rem_en);
+
+    // Alerts HTML
+    const alertsHtml = evalRes.alerts.map((a) => `
+      <div class="alert-item alert-${a.level}">
+        <span class="alert-icon" aria-hidden="true">${a.icon}</span>
+        <div><strong>${escapeHtml(a.title)}:</strong> ${escapeHtml(a.text)}</div>
+      </div>
+    `).join('');
+
+    // Scheduled items HTML
+    const scheduledHtml = STATE.plannedItems.length === 0
+      ? `<div class="empty-state"><strong>الجدول فارغ حالياً.</strong>اضغط «إعادة التوليد التلقائي» أو اسحب مواد من البنك المقابل.</div>`
+      : STATE.plannedItems.map((it) => {
+        if (it.type !== 'course') {
+          const sm = getSupportMeta(it.type);
+          if (!sm) return '';
+          const isRem = !sm.countsToward165;
+          return `
+            <div class="plan-item-card ${isRem ? 'is-remedial-item' : 'is-generic'}" draggable="true" data-drag-kind="planned" data-uid="${it.uid}">
+              <div class="plan-item-main">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span class="course-code">${escapeHtml(sm.code)}</span>
+                  <span class="badge ${isRem ? 'badge-defer' : 'badge-available'}">${isRem ? 'استدراكي · خارج 165' : '3 ساعات معتمدة'}</span>
+                  <span class="diff-badge easy">صعوبة <span class="ltr-num">${sm.difficulty}/5</span></span>
+                </div>
+                <h4 class="plan-item-title">${escapeHtml(sm.title)}</h4>
+                <p class="plan-item-reason">${escapeHtml(it.reason || sm.note)}</p>
+              </div>
+              <div class="plan-item-actions">
+                <button type="button" class="btn btn-xs btn-danger-outline" data-action="remove-plan-item" data-uid="${it.uid}" aria-label="إزالة ${escapeHtml(sm.title)}">× إزالة</button>
+              </div>
+            </div>
+          `;
+        }
+        const eff = getEffectiveCourse(it.id);
+        if (!eff) return '';
+        const diff = getDifficultyInfo(eff.difficulty);
+        const remDown = getRemainingDownstreamCount(eff.canonicalId, satisfied);
+        const isHard = eff.difficulty >= DATA.recommendationRules.hardThreshold;
+        const isBN = remDown >= 4;
+        return `
+          <div class="plan-item-card ${isHard ? 'is-hard' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="true" data-drag-kind="planned" data-uid="${it.uid}" data-id="${eff.canonicalId}">
+            <div class="plan-item-main">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span class="course-code">${escapeHtml(eff.displayId)}</span>
+                <span class="badge badge-neutral">${formatCreditsWord(eff.credits)}</span>
+                <span class="diff-badge ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
+                ${isBN ? `<span class="badge badge-bottleneck">عنق زجاجة · يفتح ${remDown}</span>` : ''}
+                ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
+                ${eff.regularSemOnly ? `<span class="badge badge-danger">فصل عادي فقط</span>` : ''}
+              </div>
+              <h4 class="plan-item-title">${escapeHtml(eff.name)}</h4>
+              ${it.reason ? `<p class="plan-item-reason">${escapeHtml(it.reason)}</p>` : ''}
+            </div>
+            <div class="plan-item-actions">
+              <button type="button" class="btn btn-xs btn-ghost" data-action="inspect-course" data-id="${eff.canonicalId}" title="تفاصيل المادة">تفاصيل</button>
+              <button type="button" class="btn btn-xs btn-danger-outline" data-action="remove-plan-item" data-uid="${it.uid}" aria-label="إزالة ${escapeHtml(eff.name)}">× إزالة</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+    // Build support bank items (university reqs, major electives, remedial courses)
+    const supportBankItems = [];
+    if (remCompAvail > 0) supportBankItems.push({ type: 'rem_comp', remaining: remCompAvail, meta: getSupportMeta('rem_comp') });
+    if (remArAvail > 0) supportBankItems.push({ type: 'rem_ar', remaining: remArAvail, meta: getSupportMeta('rem_ar') });
+    if (remEnAvail > 0) supportBankItems.push({ type: 'rem_en', remaining: remEnAvail, meta: getSupportMeta('rem_en') });
+    if (uniRemainingToAdd > 0) supportBankItems.push({ type: 'uni', remaining: uniRemainingToAdd, meta: getSupportMeta('uni') });
+    if (elecRemainingToAdd > 0) supportBankItems.push({ type: 'elec', remaining: elecRemainingToAdd, meta: getSupportMeta('elec') });
+
+    // Build bank list
+    const bankQ = UI.bankSearch.trim().toLowerCase();
+    const allRemaining = DATA.courses
+      .map((c) => {
+        const eff = getEffectiveCourse(c.id);
+        const elig = checkCourseEligibility(c.id, {
+          planId: STATE.planId,
+          completedSet: compSet,
+          inProgressSet: progSet,
+          projectedCredits: stats.totalProjected,
+          computerCleared: pStatus.computerCleared,
+          termType: STATE.targetTerm,
+          scheduledSet: scheduledIds,
+          allowCoreqWithEligible: true
+        });
+        const remDown = getRemainingDownstreamCount(c.id, satisfied);
+        return { eff, elig, remDown };
+      })
+      .filter(({ eff }) => !satisfied.has(eff.canonicalId) && !scheduledIds.has(eff.canonicalId));
+
+    const bankAvailable = allRemaining.filter((r) => r.elig.status === 'available' && !r.eff.deferrable);
+    const bankDeferrable = allRemaining.filter((r) => r.elig.status === 'available' && r.eff.deferrable);
+    const bankLocked = allRemaining.filter((r) => r.elig.status === 'locked');
+
+    let bankHtml = '';
+    if (UI.bankFilter === 'support') {
+      const shownSup = bankQ
+        ? supportBankItems.filter((s) => `${s.meta.title} ${s.meta.code} ${s.meta.note}`.toLowerCase().includes(bankQ))
+        : supportBankItems;
+      bankHtml = shownSup.length === 0
+        ? `<div class="empty-state"><strong>لا توجد متطلبات أو مواد استدراكية متبقية.</strong>تمت جدولة أو إنجاز جميع الخانات المتاحة.</div>`
+        : shownSup.map((s) => {
+          const isRem = !s.meta.countsToward165;
+          return `
+            <div class="plan-item-card ${isRem ? 'is-remedial-item' : 'is-generic'}" draggable="true" data-drag-kind="bank-support" data-support-type="${s.type}">
+              <div class="plan-item-main">
+                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                  <span class="course-code">${escapeHtml(s.meta.code)}</span>
+                  <span class="badge ${isRem ? 'badge-defer' : 'badge-available'}">${isRem ? 'خارج 165' : '3 ساعات'}</span>
+                  <span class="badge badge-neutral">متبقي: ${s.remaining}</span>
+                </div>
+                <h4 class="plan-item-title">${escapeHtml(s.meta.title)}</h4>
+                <p class="plan-item-reason">${escapeHtml(s.meta.note)}</p>
+              </div>
+              <div class="plan-item-actions">
+                <button type="button" class="btn btn-xs btn-primary" data-action="add-generic-slot" data-kind="${s.type}">+ إضافة</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+    } else {
+      let bankShown = UI.bankFilter === 'deferrable' ? bankDeferrable : UI.bankFilter === 'locked' ? bankLocked : bankAvailable;
+      if (bankQ) {
+        bankShown = bankShown.filter(({ eff }) =>
+          [eff.name, eff.displayId, eff.canonicalId, ...eff.otherIds].join(' ').toLowerCase().includes(bankQ)
+        );
+      }
+      bankShown.sort((a, b) => b.remDown - a.remDown || getTermRank(a.eff.suggested) - getTermRank(b.eff.suggested));
+
+      bankHtml = bankShown.length === 0
+        ? `<div class="empty-state"><strong>لا توجد مواد ضمن هذا التصنيف.</strong>جرّب تبديل الفلتر أعلاه.</div>`
+        : bankShown.map(({ eff, elig, remDown }) => {
+          const diff = getDifficultyInfo(eff.difficulty);
+          const isLocked = elig.status === 'locked';
+          const isBN = remDown >= 4;
+          return `
+            <div class="plan-item-card ${isLocked ? 'is-locked-item' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="${!isLocked}" data-drag-kind="bank" data-id="${eff.canonicalId}">
+              <div class="plan-item-main">
+                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                  <span class="course-code">${escapeHtml(eff.displayId)}</span>
+                  <span class="badge badge-neutral">${formatCreditsWord(eff.credits)}</span>
+                  <span class="diff-badge ${diff.cls}"><span class="ltr-num">${eff.difficulty}/5</span></span>
+                  ${isBN ? `<span class="badge badge-bottleneck">يفتح ${remDown}</span>` : ''}
+                  ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
+                  ${elig.summerBlocked ? `<span class="badge badge-danger">ممنوعة بالصيفي</span>` : ''}
+                </div>
+                <h4 class="plan-item-title">${escapeHtml(eff.name)}</h4>
+                <p class="plan-item-reason">${isLocked ? `🔒 ${escapeHtml(elig.reasons[0] || 'مغلقة')}` : (remDown > 0 ? formatCoursesWord(remDown) : `خطة: ${TERM_LABELS[eff.suggested] || ''}`)}</p>
+              </div>
+              <div class="plan-item-actions">
+                <button type="button" class="btn btn-xs btn-primary" data-action="add-bank-course" data-id="${eff.canonicalId}" ${elig.summerBlocked ? 'data-summer-block="1"' : ''} ${isLocked && !elig.summerBlocked ? 'title="تجاوز المتطلب غير متاح — راجع السبب"' : ''}>
+                  ${isLocked ? (elig.summerBlocked ? 'محظورة' : 'مغلقة') : '+ إضافة'}
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('');
+    }
+
+    // Multi-semester roadmap
+    let roadmapHtml = '';
+    if (UI.showRoadmap) {
+      const terms = simulateRoadmap();
+      roadmapHtml = `
+        <div class="roadmap-grid">
+          ${terms.map((t) => `
+            <article class="roadmap-sem-card ${t.termType === 'summer' ? 'is-summer' : ''}">
+              <div class="roadmap-sem-head">
+                <strong style="font-size:0.88rem;">${escapeHtml(t.label)}</strong>
+                <span class="badge badge-available">${t.credits} س</span>
+              </div>
+              <ul class="roadmap-sem-list">
+                ${t.items.map((x) => `
+                  <li>
+                    <span>${escapeHtml(x.label)}</span>
+                    <span class="ltr-num muted-text">${x.credits}س</span>
+                  </li>
+                `).join('')}
+              </ul>
+            </article>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    const creditCardCls = evalRes.totalLoad > evalRes.target.max ? 'kpi-warn' : (evalRes.totalLoad >= evalRes.target.min ? 'kpi-good' : '');
+    const hardCardCls = evalRes.hardCount > evalRes.target.maxHard ? 'kpi-warn' : 'kpi-good';
+
+    container.innerHTML = `
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">الجدول المقترح والتعديل التفاعلي</h2>
+          <p class="section-sub">يدمج المحرك مواد التخصص مع متطلبات الجامعة واختياري التخصص والاستدراكي بتوازن ذكي، مع إمكانية التعديل اليدوي الكامل.</p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary" data-action="fill-remaining-plan">+ إكمال المتبقي تلقائياً</button>
+          <button type="button" class="btn btn-secondary" data-action="regenerate-plan">↻ إعادة التوليد التلقائي</button>
+          <button type="button" class="btn btn-primary" data-action="commit-plan-in-progress" ${STATE.plannedItems.length === 0 ? 'disabled' : ''}>اعتماد كمسجّل حالياً</button>
+        </div>
+      </div>
+
+      <div class="planner-controls">
+        <div class="planner-term-tabs" role="group" aria-label="نوع الفصل للتخطيط">
+          <button type="button" class="term-pill ${STATE.targetTerm === 'regular_1' ? 'active' : ''}" data-action="planner-set-term" data-term="regular_1">فصل أول (عادي)</button>
+          <button type="button" class="term-pill ${STATE.targetTerm === 'regular_2' ? 'active' : ''}" data-action="planner-set-term" data-term="regular_2">فصل ثانٍ (عادي)</button>
+          <button type="button" class="term-pill ${STATE.targetTerm === 'summer' ? 'active' : ''}" data-action="planner-set-term" data-term="summer">فصل صيفي</button>
+        </div>
+        <span class="badge badge-neutral">النطاق المستهدف: <strong class="ltr-num">${evalRes.target.min}–${evalRes.target.max}</strong> ساعة · حد الصعوبة <span class="ltr-num">4–5</span>: <strong>${evalRes.target.maxHard}</strong></span>
+      </div>
+
+      <!-- KPI Health Strip -->
+      <div class="kpi-grid">
+        <div class="kpi-card ${creditCardCls}">
+          <div class="kpi-label">إجمالي ساعات الجدول</div>
+          <div class="kpi-value"><span class="ltr-num">${evalRes.totalCredits}</span>${evalRes.remedialCredits > 0 ? ` <small style="font-size:0.55em; font-weight:700; color:var(--text-muted);">+${evalRes.remedialCredits} استدراكي</small>` : ''}</div>
+          <div class="kpi-sub">المستهدف: <span class="ltr-num">${evalRes.target.min}–${evalRes.target.max}</span> ساعة${evalRes.remedialCredits > 0 ? ` (العبء الكلي ${evalRes.totalLoad})` : ''}</div>
+        </div>
+        <div class="kpi-card ${hardCardCls}">
+          <div class="kpi-label">المواد الصعبة (4–5)</div>
+          <div class="kpi-value"><span class="ltr-num">${evalRes.hardCount} / ${evalRes.target.maxHard}</span></div>
+          <div class="kpi-sub">${evalRes.hardCount > evalRes.target.maxHard ? '⚠️ تجاوز الحد الآمن' : '✅ ضمن الحد المتوازن'}</div>
+        </div>
+        <div class="kpi-card ${evalRes.avgDiff >= 3.6 ? 'kpi-amber' : ''}">
+          <div class="kpi-label">معدل صعوبة الجدول</div>
+          <div class="kpi-value"><span class="ltr-num">${evalRes.avgDiff} / 5</span></div>
+          <div class="kpi-sub">متوسط مرجّح بالساعات</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">المواد التي سيفتحها</div>
+          <div class="kpi-value"><span class="ltr-num">${evalRes.unlockedCount}</span></div>
+          <div class="kpi-sub">مساندة/استدراكي: ${evalRes.supportCount}</div>
+        </div>
+      </div>
+
+      <!-- Live Smart Alerts -->
+      <div class="alerts-stack" aria-live="polite">${alertsHtml}</div>
+
+      <!-- Editable Two-Column Board -->
+      <div class="planner-board">
+        <div class="card">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+            <h3 class="card-title" style="margin:0;">📅 جدولك المقترح — ${getTermDisplayLabel(STATE.targetTerm)}</h3>
+            <span class="badge badge-available">${STATE.plannedItems.length} مواد/خانات</span>
+          </div>
+          <div class="drop-zone" id="dropzone-planned" data-dropzone="planned">
+            ${scheduledHtml}
+          </div>
+          <div class="generic-add-row">
+            <button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="uni" ${uniRemainingToAdd <= 0 ? 'disabled' : ''}>
+              + متطلب جامعة <span class="badge badge-neutral">${uniRemainingToAdd} متبقية</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="elec" ${elecRemainingToAdd <= 0 ? 'disabled' : ''}>
+              + اختياري تخصص <span class="badge badge-neutral">${elecRemainingToAdd} متبقية</span>
+            </button>
+            ${remCompAvail > 0 ? `<button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="rem_comp">+ أساسيات الحاسوب (1932099)</button>` : ''}
+            ${remArAvail > 0 ? `<button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="rem_ar">+ عربي استدراكي <span class="badge badge-neutral">${remArAvail}</span></button>` : ''}
+            ${remEnAvail > 0 ? `<button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="rem_en">+ إنجليزي استدراكي <span class="badge badge-neutral">${remEnAvail}</span></button>` : ''}
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">🗂️ بنك المواد لإضافتها أو السحب منها</h3>
+          <div class="bank-filter-tabs">
+            <button type="button" class="mini-tab ${UI.bankFilter === 'available' ? 'active' : ''}" data-action="set-bank-filter" data-filter="available">متاحة (${bankAvailable.length})</button>
+            <button type="button" class="mini-tab ${UI.bankFilter === 'support' ? 'active' : ''}" data-action="set-bank-filter" data-filter="support">المتطلبات والاستدراكي (${supportBankItems.length})</button>
+            <button type="button" class="mini-tab ${UI.bankFilter === 'deferrable' ? 'active' : ''}" data-action="set-bank-filter" data-filter="deferrable">قابلة للتأجيل (${bankDeferrable.length})</button>
+            <button type="button" class="mini-tab ${UI.bankFilter === 'locked' ? 'active' : ''}" data-action="set-bank-filter" data-filter="locked">مغلقة / محظورة (${bankLocked.length})</button>
+          </div>
+          <input type="search" id="bank-search" class="form-input" placeholder="ابحث داخل بنك المواد..." value="${escapeHtml(UI.bankSearch)}" style="margin-bottom:10px; min-height:38px;" />
+          <div class="drop-zone" id="dropzone-bank" data-dropzone="bank">
+            ${bankHtml}
+          </div>
+        </div>
+      </div>
+
+      <!-- Multi-semester Roadmap -->
+      <div class="card roadmap-section">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+          <div>
+            <h3 class="card-title" style="margin:0;">🧭 خارطة الفصول القادمة حتى التخرج</h3>
+            <p class="muted-text">محاكاة تلقائية باستخدام نفس المحرك مع احترام الصيفي والحد الأقصى للصعوبة ومشاريع التخرج.</p>
+          </div>
+          <button type="button" class="btn btn-secondary" data-action="toggle-roadmap">
+            ${UI.showRoadmap ? 'إخفاء الخارطة' : 'عرض خارطة الفصول حتى التخرج'}
+          </button>
+        </div>
+        ${roadmapHtml}
+      </div>
+    `;
+
+    bindDragAndDrop();
+  }
+
+  function bindDragAndDrop() {
+    let draggedPayload = null;
+    document.querySelectorAll('.plan-item-card[draggable="true"]').forEach((card) => {
+      card.addEventListener('dragstart', (e) => {
+        draggedPayload = {
+          kind: card.dataset.dragKind,
+          uid: card.dataset.uid || null,
+          id: card.dataset.id || null,
+          supportType: card.dataset.supportType || null
+        };
+        card.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', JSON.stringify(draggedPayload));
+      });
+      card.addEventListener('dragend', () => {
+        card.classList.remove('dragging');
+        document.querySelectorAll('.drop-zone').forEach((z) => z.classList.remove('drag-over'));
+      });
+    });
+
+    document.querySelectorAll('.drop-zone').forEach((zone) => {
+      zone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        zone.classList.add('drag-over');
+      });
+      zone.addEventListener('dragleave', () => {
+        zone.classList.remove('drag-over');
+      });
+      zone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        zone.classList.remove('drag-over');
+        let payload = draggedPayload;
+        try {
+          const parsed = JSON.parse(e.dataTransfer.getData('text/plain'));
+          if (parsed && parsed.kind) payload = parsed;
+        } catch (_) {}
+        if (!payload) return;
+
+        const targetZone = zone.dataset.dropzone;
+        if (targetZone === 'planned' && payload.kind === 'bank' && payload.id) {
+          addCourseToSchedule(payload.id);
+        } else if (targetZone === 'planned' && payload.kind === 'bank-support' && payload.supportType) {
+          addSupportItemToSchedule(payload.supportType);
+        } else if (targetZone === 'bank' && payload.kind === 'planned' && payload.uid) {
+          removeItemFromSchedule(payload.uid);
+        }
+      });
+    });
+  }
+
+  function addCourseToSchedule(canonicalId) {
+    const eff = getEffectiveCourse(canonicalId);
+    if (!eff) return;
+
+    if (STATE.targetTerm === 'summer' && eff.regularSemOnly) {
+      showToast(DATA.recommendationRules.warnings.projectSummerBlock, 'error');
+      return;
+    }
+
+    if (STATE.plannedItems.some((x) => x.type === 'course' && x.id === canonicalId)) return;
+
+    const compSet = new Set(STATE.completedIds);
+    const progSet = new Set(STATE.inProgressIds);
+    const stats = computeCreditStats();
+    const pStatus = getPlacementStatus();
+    const scheduledIds = new Set(STATE.plannedItems.filter((x) => x.type === 'course').map((x) => x.id));
+    scheduledIds.add(canonicalId);
+
+    const elig = checkCourseEligibility(canonicalId, {
+      planId: STATE.planId,
+      completedSet: compSet,
+      inProgressSet: progSet,
+      projectedCredits: stats.totalProjected,
+      computerCleared: pStatus.computerCleared,
+      termType: STATE.targetTerm,
+      scheduledSet: scheduledIds
+    });
+
+    if (elig.status === 'locked') {
+      showToast(`لا يمكن إضافة ${eff.name}: ${elig.reasons[0]}`, 'warn');
+      return;
+    }
+
+    STATE.plannedItems.push({
+      type: 'course',
+      id: canonicalId,
+      uid: uid(),
+      reason: eff.deferrable ? DATA.recommendationRules.warnings.deferrableNotice : 'أُضيفت يدوياً بواسطتك.'
+    });
+    STATE.hasCustomizedSchedule = true;
+    saveState();
+    renderPlannerTab();
+
+    // Instant contextual toast
+    const hardThreshold = DATA.recommendationRules.hardThreshold;
+    const hardNow = STATE.plannedItems.filter((x) => x.type === 'course' && (getEffectiveCourse(x.id)?.difficulty || 0) >= hardThreshold).length;
+    if (STATE.targetTerm === 'summer' && eff.difficulty >= hardThreshold) {
+      showToast(`⚠️ تنبيه: ${eff.name} مادة صعبة في الفصل الصيفي!`, 'warn');
+    } else if (STATE.targetTerm !== 'summer' && hardNow >= 2 && eff.difficulty >= hardThreshold) {
+      showToast(`⚠️ تحذير: جمعت ${hardNow} مواد من تصنيف الصعوبة 4–5!`, 'warn');
+    } else if (eff.deferrable) {
+      showToast(`ℹ️ ${eff.name} مادة قابلة للتأجيل.`, 'info');
+    } else {
+      showToast(`تمت إضافة «${eff.name}» للجدول.`, 'success');
+    }
+  }
+
+  function addSupportItemToSchedule(kind) {
+    const sm = getSupportMeta(kind);
+    if (!sm) return;
+    const pStatus = getPlacementStatus();
+    const plannedCounts = countPlannedByType(STATE.plannedItems);
+
+    if (kind === 'uni') {
+      const rem = DATA.genericSlots.universityRequirement.count - STATE.uniCompleted - STATE.uniInProgress - plannedCounts.uni;
+      if (rem <= 0) { showToast('تم استيفاء جميع متطلبات الجامعة المتبقية.', 'info'); return; }
+    } else if (kind === 'elec') {
+      const rem = DATA.genericSlots.majorElective.count - STATE.elecCompleted - STATE.elecInProgress - plannedCounts.elec;
+      if (rem <= 0) { showToast('تم استيفاء جميع مواد اختياري التخصص المتبقية.', 'info'); return; }
+    } else if (kind === 'rem_comp') {
+      if (!pStatus.computerNeedsSchedule || plannedCounts.rem_comp > 0) {
+        showToast('مادة أساسيات الحاسوب (1932099) منجزة أو مضافة بالفعل.', 'info');
+        return;
+      }
+    } else if (kind === 'rem_ar') {
+      if (pStatus.arRemaining - plannedCounts.rem_ar <= 0) {
+        showToast('لا توجد مواد عربية استدراكية متبقية لإضافتها.', 'info');
+        return;
+      }
+    } else if (kind === 'rem_en') {
+      if (pStatus.engRemaining - plannedCounts.rem_en <= 0) {
+        showToast('لا توجد مواد إنجليزية استدراكية متبقية لإضافتها.', 'info');
+        return;
+      }
+    }
+
+    STATE.plannedItems.push({
+      type: kind,
+      uid: uid(),
+      reason: `${sm.note} (أُضيفت يدوياً)`
+    });
+    STATE.hasCustomizedSchedule = true;
+    saveState();
+    renderPlannerTab();
+    showToast(`تمت إضافة «${sm.title}» للجدول.`, 'success');
+  }
+
+  function removeItemFromSchedule(itemUid) {
+    const idx = STATE.plannedItems.findIndex((x) => x.uid === itemUid);
+    if (idx === -1) return;
+    const [removed] = STATE.plannedItems.splice(idx, 1);
+    STATE.hasCustomizedSchedule = true;
+    saveState();
+    renderPlannerTab();
+
+    if (removed.type === 'course') {
+      const eff = getEffectiveCourse(removed.id);
+      const satisfied = new Set([...STATE.completedIds, ...STATE.inProgressIds]);
+      const remDown = getRemainingDownstreamCount(removed.id, satisfied);
+      if (STATE.recommendedBaselineIds.includes(removed.id) && remDown >= 3) {
+        showToast(`⚠️ حذف «${eff.name}» قد يؤخر فتح ${remDown} مواد لاحقة!`, 'warn');
+      } else {
+        showToast(`تمت إزالة «${eff.name}».`, 'info');
+      }
+    } else {
+      const sm = getSupportMeta(removed.type);
+      showToast(`تمت إزالة «${sm ? sm.title : 'الخانة'}».`, 'info');
+    }
+  }
+
+  // ---- TAB 4: INTERACTIVE TREE ----
+  function renderTreeTab() {
+    const container = document.getElementById('panel-tree');
+    const compSet = new Set(STATE.completedIds);
+    const progSet = new Set(STATE.inProgressIds);
+    const satisfied = new Set([...compSet, ...progSet]);
+    const stats = computeCreditStats();
+    const pStatus = getPlacementStatus();
+
+    const selected = UI.treeSelectedId;
+    const upSet = selected ? (ALL_UPSTREAM.get(selected) || new Set()) : new Set();
+    const downSet = selected ? (ALL_DOWNSTREAM.get(selected) || new Set()) : new Set();
+    const searchQ = UI.treeSearch.trim().toLowerCase();
+
+    const colsHtml = TERM_ORDER.map((termKey) => {
+      const coursesInTerm = DATA.courses.filter((c) => c.suggested === termKey);
+      let extraNodeHtml = '';
+      if (termKey === 'Y1S1' && pStatus.needsComputerRemedial && !pStatus.computerCleared) {
+        const isRemSel = selected === '1932099';
+        extraNodeHtml = `
+          <button type="button" class="tree-node is-remedial ${isRemSel ? 'path-selected' : ''}" data-tree-id="1932099" data-action="select-tree-node">
+            <div class="tree-node-code"><span>1932099</span><span>استدراكي</span></div>
+            <div class="tree-node-name">أساسيات الحاسوب</div>
+            <div class="tree-node-foot"><span>خارج 165</span><span>يفتح 0907101</span></div>
+          </button>
+        `;
+      }
+
+      const nodesHtml = coursesInTerm.map((c) => {
+        const eff = getEffectiveCourse(c.id);
+        const elig = checkCourseEligibility(c.id, {
+          planId: STATE.planId,
+          completedSet: compSet,
+          inProgressSet: progSet,
+          projectedCredits: stats.totalProjected,
+          computerCleared: pStatus.computerCleared,
+          termType: 'regular_1',
+          allowCoreqWithEligible: true
+        });
+        const remDown = getRemainingDownstreamCount(c.id, satisfied);
+        const isBN = remDown >= 4 && !compSet.has(c.id);
+
+        let pathCls = '';
+        if (selected) {
+          if (selected === c.id) pathCls = 'path-selected';
+          else if (upSet.has(c.id)) pathCls = 'path-upstream';
+          else if (downSet.has(c.id) || (selected === '1932099' && c.id === '0907101')) pathCls = 'path-downstream';
+          else pathCls = 'path-dimmed';
+        } else if (searchQ) {
+          const hay = [eff.name, eff.displayId, eff.canonicalId, ...eff.otherIds].join(' ').toLowerCase();
+          if (!hay.includes(searchQ)) pathCls = 'path-dimmed';
+          else pathCls = 'path-selected';
+        }
+
+        return `
+          <button type="button" class="tree-node status-${elig.status} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-bottleneck' : ''} ${pathCls}" data-tree-id="${eff.canonicalId}" data-action="select-tree-node" aria-pressed="${selected === c.id}">
+            <div class="tree-node-code">
+              <span>${escapeHtml(eff.displayId)}</span>
+              <span>${eff.credits}س</span>
+            </div>
+            <div class="tree-node-name">${escapeHtml(eff.name)}</div>
+            <div class="tree-node-foot">
+              <span>ص ${eff.difficulty}</span>
+              ${eff.deferrable ? '<span>مؤجّلة</span>' : (isBN ? `<span style="color:var(--status-bottleneck);">يفتح ${remDown}</span>` : (remDown > 0 ? `<span>← ${remDown}</span>` : '<span>نهائية</span>'))}
+            </div>
+          </button>
+        `;
+      }).join('');
+
+      return `
+        <div class="tree-col">
+          <div class="tree-col-header ${termKey === 'Y4Su' ? 'summer-col' : ''}">${TERM_LABELS[termKey]}</div>
+          ${extraNodeHtml}
+          ${nodesHtml}
+        </div>
+      `;
+    }).join('');
+
+    container.innerHTML = `
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">الخطة الشجرية التفاعلية</h2>
+          <p class="section-sub">اضغط على أي مادة لتمييز مسارها الكامل (المتطلبات السابقة بالبرتقالي والمواد التي تفتحها بالبنفسجي).</p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <input type="search" id="tree-search" class="form-input" placeholder="ابحث بالشجرة..." value="${escapeHtml(UI.treeSearch)}" style="width:190px; min-height:36px;" />
+          <button type="button" class="btn btn-sm btn-secondary" data-action="toggle-tree-compact">${UI.treeCompact ? 'عرض مريح' : 'عرض مضغوط'}</button>
+          ${selected ? `<button type="button" class="btn btn-sm btn-ghost" data-action="clear-tree-selection">إلغاء التحديد</button>` : ''}
+        </div>
+      </div>
+
+      <div class="tree-toolbar">
+        <div class="tree-legend">
+          <span class="legend-item"><span class="legend-dot done"></span> منجز</span>
+          <span class="legend-item"><span class="legend-dot progress"></span> مسجل حالياً</span>
+          <span class="legend-item"><span class="legend-dot available"></span> متاح الآن</span>
+          <span class="legend-item"><span class="legend-dot locked"></span> مغلق</span>
+          <span class="legend-item"><span class="legend-dot defer"></span> قابل للتأجيل</span>
+          <span class="legend-item"><span class="legend-dot upstream"></span> متطلب سابق</span>
+          <span class="legend-item"><span class="legend-dot downstream"></span> يفتح لاحقاً</span>
+        </div>
+      </div>
+
+      <div class="tree-layout">
+        <div class="tree-scroll-container" id="tree-scroll">
+          <div class="tree-canvas ${UI.treeCompact ? 'compact' : ''}" id="tree-canvas">
+            <svg class="tree-svg-layer" id="tree-svg" aria-hidden="true"></svg>
+            ${colsHtml}
+          </div>
+        </div>
+
+        <aside class="tree-inspector" id="tree-inspector">
+          ${renderCourseInspectorHtml(selected)}
+        </aside>
+      </div>
+    `;
+  }
+
+  function renderCourseInspectorHtml(canonicalId) {
+    if (!canonicalId) {
+      return `
+        <h3 class="card-title">🔍 مستكشف المسار</h3>
+        <p class="muted-text">اضغط على أي مادة في الشجرة لعرض تفاصيلها، متطلباتها السابقة والمتزامنة، وكل المواد التي تفتحها لاحقاً.</p>
+        <hr class="divider" />
+        <p class="muted-text"><strong>نصيحة:</strong> فعّل «وضع الطلاب المحوّلين» من الإعدادات لإبراز مواد عنق الزجاجة تلقائياً.</p>
+      `;
+    }
+    if (canonicalId === '1932099') {
+      const st = STATE.remedialDone.computer;
+      return `
+        <span class="course-code">1932099 · استدراكي</span>
+        <h3 class="card-title" style="margin-top:4px;">أساسيات الحاسوب</h3>
+        <p class="muted-text">مادة استدراكية خارج الـ 165 ساعة تُشترط لمن لم ينجح في امتحان تصنيف الحاسوب (1902098) لفك قفل <strong>المهارات الحاسوبية للمهندسين (0907101)</strong>.</p>
+        <div style="margin-top:14px;">
+          <button type="button" class="btn btn-primary btn-block" data-action="cycle-remedial-computer">
+            ${st === 'completed' ? '✅ تم الإنهاء (تغيير الحالة)' : 'تحديد كمنجزة لفتح 0907101'}
+          </button>
+        </div>
+      `;
+    }
+
+    const eff = getEffectiveCourse(canonicalId);
+    if (!eff) return '';
+    const compSet = new Set(STATE.completedIds);
+    const progSet = new Set(STATE.inProgressIds);
+    const satisfied = new Set([...compSet, ...progSet]);
+    const stats = computeCreditStats();
+    const pStatus = getPlacementStatus();
+    const elig = checkCourseEligibility(canonicalId, {
+      planId: STATE.planId,
+      completedSet: compSet,
+      inProgressSet: progSet,
+      projectedCredits: stats.totalProjected,
+      computerCleared: pStatus.computerCleared,
+      termType: STATE.targetTerm,
+      allowCoreqWithEligible: true
+    });
+    const diff = getDifficultyInfo(eff.difficulty);
+    const isComp = compSet.has(canonicalId);
+    const isProg = progSet.has(canonicalId);
+    const isInPlan = STATE.plannedItems.some((x) => x.type === 'course' && x.id === canonicalId);
+    const prereqs = [...(eff.prereqs || []), ...(eff.coreqsOrPrereqs || [])].map(canonicalizeId);
+    const directs = [...(DIRECT_DEPENDENTS.get(canonicalId) || [])];
+    const totalDown = ALL_DOWNSTREAM.get(canonicalId)?.size || 0;
+    const remDown = getRemainingDownstreamCount(canonicalId, satisfied);
+
+    return `
+      <span class="course-code">${escapeHtml(eff.displayId)}${eff.otherIds.length ? ` (بديل: ${escapeHtml(eff.otherIds.join('/'))})` : ''}</span>
+      <h3 class="card-title" style="margin-top:4px; margin-bottom:8px;">${escapeHtml(eff.name)}</h3>
+      <div class="course-meta" style="margin-bottom:10px;">
+        <span class="badge badge-neutral">${formatCreditsWord(eff.credits)}</span>
+        <span class="diff-badge ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
+        <span class="badge badge-neutral">${TERM_LABELS[eff.suggested] || ''}</span>
+        ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
+        ${eff.regularSemOnly ? `<span class="badge badge-danger">عادي فقط</span>` : ''}
+      </div>
+
+      ${eff.minCredits > 0 ? `<p class="course-note" style="margin-bottom:8px;">📌 يشترط إنهاء <strong>${eff.minCredits} ساعة</strong> معتمدة.</p>` : ''}
+      ${eff.note ? `<p class="course-note" style="margin-bottom:8px;">💡 ${escapeHtml(eff.note)}</p>` : ''}
+      ${elig.status === 'locked' ? `<p class="course-note" style="margin-bottom:8px; color:var(--status-danger);">🔒 ${escapeHtml(elig.reasons.join(' | '))}</p>` : ''}
+
+      <hr class="divider" />
+      <div>
+        <strong style="font-size:0.82rem;">المتطلبات السابقة / المتزامنة (${prereqs.length}):</strong>
+        <div class="inspector-chip-list">
+          ${prereqs.length === 0 ? `<span class="muted-text" style="font-size:0.8rem;">لا يوجد</span>` : prereqs.map((pid) => {
+            const pc = getEffectiveCourse(pid);
+            return `<button type="button" class="chip-btn" data-action="select-tree-node" data-tree-id="${pid}">${escapeHtml(pc?.name || pid)}</button>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <div style="margin-top:12px;">
+        <strong style="font-size:0.82rem;">تفتح مباشرة (${directs.length}) · إجمالي المسار (${totalDown}، متبقية ${remDown}):</strong>
+        <div class="inspector-chip-list">
+          ${directs.length === 0 ? `<span class="muted-text" style="font-size:0.8rem;">مادة نهائية</span>` : directs.map((did) => {
+            const dc = getEffectiveCourse(did);
+            return `<button type="button" class="chip-btn" data-action="select-tree-node" data-tree-id="${did}">${escapeHtml(dc?.name || did)}</button>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <hr class="divider" />
+      <div class="course-state-bar" style="margin-bottom:10px;">
+        <button type="button" class="state-btn ${!isComp && !isProg ? 'active-none' : ''}" data-action="set-course-state" data-id="${canonicalId}" data-state="none">لم تُنجز</button>
+        <button type="button" class="state-btn ${isProg ? 'active-in_progress' : ''}" data-action="set-course-state" data-id="${canonicalId}" data-state="in_progress">مسجلة</button>
+        <button type="button" class="state-btn ${isComp ? 'active-completed' : ''}" data-action="set-course-state" data-id="${canonicalId}" data-state="completed">منجزة ✓</button>
+      </div>
+
+      ${!isComp && !isProg ? `
+        <button type="button" class="btn btn-sm ${isInPlan ? 'btn-danger-outline' : 'btn-primary'} btn-block" data-action="toggle-course-in-plan" data-id="${canonicalId}">
+          ${isInPlan ? 'إزالة من الجدول المقترح' : '+ إضافة للجدول المقترح'}
+        </button>
+      ` : ''}
+    `;
+  }
+
+  function drawTreeEdges() {
+    const canvas = document.getElementById('tree-canvas');
+    const svg = document.getElementById('tree-svg');
+    if (!canvas || !svg || UI.activeTab !== 'tree') return;
+
+    const cRect = canvas.getBoundingClientRect();
+    const width = canvas.scrollWidth;
+    const height = canvas.scrollHeight;
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.setAttribute('width', width);
+    svg.setAttribute('height', height);
+
+    const nodeRects = new Map();
+    canvas.querySelectorAll('.tree-node[data-tree-id]').forEach((el) => {
+      const r = el.getBoundingClientRect();
+      nodeRects.set(el.dataset.treeId, {
+        left: r.left - cRect.left,
+        right: r.right - cRect.left,
+        cy: r.top - cRect.top + r.height / 2
+      });
+    });
+
+    const selected = UI.treeSelectedId;
+    const upSet = selected ? (ALL_UPSTREAM.get(selected) || new Set()) : new Set();
+    const downSet = selected ? (ALL_DOWNSTREAM.get(selected) || new Set()) : new Set();
+
+    const paths = [];
+    function addEdge(fromId, toId, isCoreq) {
+      const a = nodeRects.get(fromId);
+      const b = nodeRects.get(toId);
+      if (!a || !b) return;
+      // In RTL, earlier columns are on the RIGHT (higher x), later columns on the LEFT (lower x)
+      const isSameCol = Math.abs(a.left - b.left) < 40;
+      let d;
+      if (isSameCol) {
+        const x = a.left - 2;
+        const midX = x - 18;
+        d = `M ${x} ${a.cy} C ${midX} ${a.cy}, ${midX} ${b.cy}, ${b.left - 2} ${b.cy}`;
+      } else {
+        const startX = a.left > b.left ? a.left : a.right;
+        const endX = a.left > b.left ? b.right : b.left;
+        const dx = (endX - startX) * 0.48;
+        d = `M ${startX} ${a.cy} C ${startX + dx} ${a.cy}, ${endX - dx} ${b.cy}, ${endX} ${b.cy}`;
+      }
+
+      let cls = 'tree-edge' + (isCoreq ? ' coreq' : '');
+      if (selected) {
+        const isUp = (toId === selected || upSet.has(toId)) && (upSet.has(fromId) || (fromId === '1932099' && toId === '0907101'));
+        const isDown = (fromId === selected || downSet.has(fromId)) && (downSet.has(toId) || (selected === '1932099' && fromId === '1932099' && toId === '0907101'));
+        if (isUp) cls += ' edge-upstream';
+        else if (isDown) cls += ' edge-downstream';
+        else cls += ' dimmed';
+      }
+      paths.push(`<path class="${cls}" d="${d}"/>`);
+    }
+
+    for (const c of DATA.courses) {
+      for (const p of c.prereqs || []) addEdge(canonicalizeId(p), c.id, false);
+      for (const p of c.coreqsOrPrereqs || []) addEdge(canonicalizeId(p), c.id, true);
+    }
+    if (nodeRects.has('1932099') && nodeRects.has('0907101')) {
+      addEdge('1932099', '0907101', true);
+    }
+    svg.innerHTML = paths.join('');
+  }
+
+  // ---- TAB 5: SAMPLE PATH (2021-2026) ----
+  function renderSampleTab() {
+    const container = document.getElementById('panel-sample');
+    const sems = SAMPLE.semesters;
+    const overloadCount = sems.filter((s) => s.highlight === 'overload').length;
+    const bestSem = sems.find((s) => s.highlight === 'best');
+
+    // GPA Chart (SVG)
+    const chartPoints = sems.map((s, idx) => ({ ...s, idx })).filter((s) => typeof s.semGPA === 'number');
+    const W = 780, H = 224, padL = 56, padR = 26, padT = 24, padB = 48;
+    const minG = 1.5, maxG = 4.0;
+    const xStep = (W - padL - padR) / Math.max(1, chartPoints.length - 1);
+    const yPos = (g) => padT + ((maxG - g) / (maxG - minG)) * (H - padT - padB);
+    const ptsStr = chartPoints.map((p, i) => `${(padL + i * xStep).toFixed(1)},${yPos(p.semGPA).toFixed(1)}`).join(' ');
+    const avgY = yPos(SAMPLE.finalGPA).toFixed(1);
+
+    const gridLines = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0].map((val) => {
+      const y = yPos(val).toFixed(1);
+      return `
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="currentColor" stroke-opacity="0.12" />
+        <text x="${padL - 10}" y="${+y + 4}" text-anchor="end" font-size="11" fill="currentColor" opacity="0.7">${val.toFixed(1)}</text>
+      `;
+    }).join('');
+
+    const dotsHtml = chartPoints.map((p, i) => {
+      const x = (padL + i * xStep).toFixed(1);
+      const y = yPos(p.semGPA).toFixed(1);
+      const color = p.highlight === 'overload' ? '#E14D43' : (p.semGPA >= 3.25 ? '#10B981' : '#237E9B');
+      return `
+        <g>
+          <circle cx="${x}" cy="${y}" r="6.5" fill="${color}" stroke="#FFFFFF" stroke-width="2">
+            <title>${escapeHtml(p.label)} — المعدل الفصلي: ${p.semGPA.toFixed(2)}</title>
+          </circle>
+          <text x="${x}" y="${+y - 11}" text-anchor="middle" font-size="10.5" font-weight="800" fill="${color}">${p.semGPA.toFixed(2)}</text>
+          <text x="${x}" y="${H - 22}" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor" opacity="0.82">${escapeHtml(p.term)}</text>
+          <text x="${x}" y="${H - 8}" text-anchor="middle" font-size="9.5" fill="currentColor" opacity="0.6" direction="rtl">${p.credits} س</text>
+        </g>
+      `;
+    }).join('');
+
+    // Loader dropdown options
+    const loadOptions = sems.map((s) =>
+      `<option value="${escapeHtml(s.term)}" ${UI.sampleLoadBeforeTerm === s.term ? 'selected' : ''}>قبل ${escapeHtml(s.label)} (${s.term})</option>`
+    ).join('') + `<option value="FULL" ${UI.sampleLoadBeforeTerm === 'FULL' ? 'selected' : ''}>كامل السجل المنجز (165 ساعة)</option>`;
+
+    // Semester cards with automatic overload diagnosis
+    const cardsHtml = sems.map((s) => {
+      const hardInSem = s.courses
+        .map((rawId) => getEffectiveCourse(canonicalizeId(rawId), '2019'))
+        .filter((c) => c && c.difficulty >= DATA.recommendationRules.hardThreshold);
+
+      let hlCls = '';
+      let badgeHtml = `<span class="badge badge-neutral">فصل ناجح</span>`;
+      if (s.highlight === 'best') {
+        hlCls = 'hl-best';
+        badgeHtml = `<span class="badge badge-done">★ أفضل فصل عادي</span>`;
+      } else if (s.highlight === 'overload') {
+        hlCls = 'hl-overload';
+        badgeHtml = `<span class="badge badge-danger">⚠ هبوط معدل / ضغط</span>`;
+      } else if (s.term.includes('Su') && (s.semGPA || 0) >= 3.0) {
+        hlCls = 'hl-summer-good';
+        badgeHtml = `<span class="badge badge-progress">☀ صيفي مرتفع</span>`;
+      } else if (s.semGPA && s.semGPA >= 3.0) {
+        hlCls = 'hl-best';
+        badgeHtml = `<span class="badge badge-done">✓ أداء ممتاز</span>`;
+      }
+
+      const courseChips = s.courses.map((rawId) => {
+        const canon = canonicalizeId(rawId);
+        const eff = getEffectiveCourse(canon, '2019');
+        const label = eff ? `${eff.name} (${rawId})` : `${SAMPLE_EXTRA_LABELS[rawId] || 'مادة'} (${rawId})`;
+        const isHard = eff && eff.difficulty >= DATA.recommendationRules.hardThreshold;
+        return `<span class="sc-chip ${isHard ? 'is-hard-chip' : ''}" title="${escapeHtml(eff ? `صعوبة ${eff.difficulty}/5 · ${eff.credits}س` : label)}">${escapeHtml(label)}</span>`;
+      }).join('');
+
+      const extraChips = (s.extraCourses || []).map((rawId) =>
+        `<span class="sc-chip is-extra-chip" title="خارج الـ 165 ساعة">${escapeHtml(SAMPLE_EXTRA_LABELS[rawId] || 'مادة إضافية')} (${rawId})</span>`
+      ).join('');
+
+      const failedChips = (s.failed || []).map((rawId) => {
+        const eff = getEffectiveCourse(canonicalizeId(rawId), '2019');
+        return `<span class="sc-chip is-failed-chip">رسوب وأعيدت: ${escapeHtml(eff ? eff.name : rawId)} (${rawId})</span>`;
+      }).join('');
+
+      return `
+        <article class="sample-sem-card ${hlCls}">
+          <div class="sample-sem-head">
+            <div>
+              <h3>${escapeHtml(s.label)}</h3>
+              <span class="muted-text" style="font-size:0.76rem;"><code>${escapeHtml(s.term)}</code> · ${s.credits} ساعة معتمدة</span>
+            </div>
+            <span class="gpa-pill">${typeof s.semGPA === 'number' ? `GPA ${s.semGPA.toFixed(2)}` : 'قيد الاحتساب'}</span>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            ${badgeHtml}
+            ${hardInSem.length >= 2 ? `<span class="badge badge-danger">${hardInSem.length} مواد صعبة معاً!</span>` : ''}
+          </div>
+          <div class="sample-courses-list">${courseChips}${extraChips}${failedChips}</div>
+          ${hardInSem.length >= 2 ? `<p class="course-note" style="color:var(--status-danger);">🔍 التشخيص: تكديس ${hardInSem.map((c) => `${c.name} (${c.difficulty})`).join(' + ')} سبّب ضغطاً واضحاً.</p>` : ''}
+          <div style="margin-top:auto; padding-top:4px;">
+            <button type="button" class="btn btn-xs btn-secondary" data-action="load-sample-at" data-term="${escapeHtml(s.term)}">اختبار المحرك قبل هذا الفصل</button>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    container.innerHTML = `
+      <div class="sample-hero">
+        <div class="sample-hero-top">
+          <div>
+            <h2>${escapeHtml(SAMPLE.studentLabel)}</h2>
+            <p>سجل حقيقي لـ ${sems.length} فصلاً دراسياً يوضح كيف يرفع التوازن المعدل (مثل ${bestSem?.label} بمعدل ${bestSem?.semGPA})، وكيف يهبط المعدل عند تكديس المواد الصعبة في ${overloadCount} فصول.</p>
+          </div>
+          <div class="setup-hero-stats">
+            <div class="hero-stat"><strong>${SAMPLE.finalGPA.toFixed(2)}</strong><span>المعدل التراكمي</span></div>
+            <div class="hero-stat"><strong>${SAMPLE.totalCredits}</strong><span>ساعة منجزة</span></div>
+            <div class="hero-stat"><strong>${overloadCount}</strong><span>فصول هبوط</span></div>
+          </div>
+        </div>
+
+        <div class="sample-loader-bar">
+          <label for="sample-load-select" style="font-size:0.86rem; font-weight:700;">نقطة التحميل لاختبار المحرك:</label>
+          <select id="sample-load-select" class="form-select">${loadOptions}</select>
+          <button type="button" class="btn btn-primary" data-action="load-sample-selected">تحميل كحالة اختبار وتشغيل المحرك</button>
+        </div>
+      </div>
+
+      <article class="card gpa-chart-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <h3 class="card-title" style="margin:0;">📉 منحنى المعدل الفصلي (GPA) مقارنة بالضغط الدراسي</h3>
+          <div style="display:flex; gap:10px; font-size:0.78rem; font-weight:700;">
+            <span style="color:#10B981;">● مرتفع (≥ 3.25)</span>
+            <span style="color:#237E9B;">● متوازن</span>
+            <span style="color:#E14D43;">● هبوط/تكديس</span>
+          </div>
+        </div>
+        <div class="gpa-chart-wrap" dir="ltr">
+          <svg class="gpa-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="منحنى المعدل الفصلي لتجربة محمد الحاجبي">
+            ${gridLines}
+            <line x1="${padL}" y1="${avgY}" x2="${W - padR}" y2="${avgY}" stroke="var(--color-secondary)" stroke-width="1.8" stroke-dasharray="6 4"/>
+            <text x="${W - padR - 4}" y="${+avgY + 14}" text-anchor="end" font-size="10" font-weight="700" fill="var(--chart-text)" direction="rtl">التراكمي ${SAMPLE.finalGPA.toFixed(2)}</text>
+            <polyline points="${ptsStr}" fill="none" stroke="var(--color-primary)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+            ${dotsHtml}
+          </svg>
+        </div>
+      </article>
+
+      <div class="semesters-timeline">${cardsHtml}</div>
+    `;
+  }
+
+  function loadSampleAsTestCase(targetTermKey) {
+    // Save user's original state once so they can restore cleanly
+    if (!STATE.testCaseMeta) {
+      try {
+        localStorage.setItem(BACKUP_KEY, JSON.stringify(STATE));
+      } catch (_) {}
+    }
+
+    const sems = SAMPLE.semesters;
+    const stopIdx = targetTermKey === 'FULL' ? sems.length : sems.findIndex((s) => s.term === targetTermKey);
+    const slice = stopIdx >= 0 ? sems.slice(0, stopIdx) : sems;
+
+    const compSet = new Set();
+    let uniCount = 0;
+    let elecCount = 0;
+    const knownUniIds = new Set(['3400100', '3410100', '2220100', '0310102', '3410101', '0400101', '3400103', '1600100', '3410102']);
+    const knownElecIds = new Set(['0936500', '0906522', '0906526', '0936401', '0936573', '0946501']);
+
+    for (const sem of slice) {
+      for (const rawId of sem.courses || []) {
+        const canon = canonicalizeId(rawId);
+        if (COURSE_MAP.has(canon)) {
+          compSet.add(canon);
+        } else if (knownUniIds.has(rawId)) {
+          uniCount++;
+        } else if (knownElecIds.has(rawId)) {
+          elecCount++;
+        }
+      }
+    }
+
+    const chosenTermObj = targetTermKey !== 'FULL' ? sems[stopIdx] : null;
+    const planTermType = chosenTermObj
+      ? (chosenTermObj.term.includes('Su') ? 'summer' : chosenTermObj.term.includes('S2') ? 'regular_2' : 'regular_1')
+      : 'regular_1';
+
+    STATE = createDefaultState('2019');
+    STATE.completedIds = [...compSet];
+    STATE.uniCompleted = Math.min(9, uniCount);
+    STATE.elecCompleted = Math.min(6, elecCount);
+    STATE.summerIntent = true;
+    STATE.targetTerm = planTermType;
+    STATE.testCaseMeta = {
+      label: targetTermKey === 'FULL'
+        ? 'محمد الحاجبي (خطة 2019 — السجل الكامل 165 ساعة)'
+        : `محمد الحاجبي (خطة 2019 — قبل ${chosenTermObj.label})`,
+      upToTerm: targetTermKey
+    };
+
+    if (targetTermKey === 'FULL') {
+      STATE.plannedItems = [];
+      STATE.recommendedBaselineIds = [];
+      STATE.hasCustomizedSchedule = true;
+      saveState();
+      showToast('تم تحميل السجل الكامل (165 ساعة) بنجاح!', 'success');
+      switchTab('courses');
+    } else {
+      applyAutoRecommendation(true);
+      showToast(`تم تحميل الحالة قبل ${chosenTermObj.label} وتشغيل المحرك!`, 'success');
+      switchTab('planner');
+    }
+  }
+
+  function restoreOriginalUserData() {
+    try {
+      const backup = localStorage.getItem(BACKUP_KEY);
+      if (backup) {
+        STATE = normalizeState(JSON.parse(backup));
+        STATE.testCaseMeta = null;
+        localStorage.removeItem(BACKUP_KEY);
+        saveState();
+        showToast('تمت استعادة بياناتك الأصلية بنجاح.', 'success');
+        renderActiveTab();
+        return;
+      }
+    } catch (_) {}
+    STATE.testCaseMeta = null;
+    saveState();
+    renderActiveTab();
+  }
+
+  // ---- Course Detail Dialog (Mobile / Quick Inspect) ----
+  function openCourseDialog(canonicalId) {
+    const dlg = document.getElementById('course-dialog');
+    const body = document.getElementById('course-dialog-body');
+    const title = document.getElementById('course-dialog-title');
+    if (!dlg || !body) return;
+    const eff = getEffectiveCourse(canonicalId);
+    if (title) title.textContent = eff ? eff.name : (canonicalId === '1932099' ? 'أساسيات الحاسوب' : 'تفاصيل المادة');
+    body.innerHTML = renderCourseInspectorHtml(canonicalId);
+    if (!dlg.open) dlg.showModal();
+  }
+
+  // ---- Data Dialog (Export / Import / Reset) ----
+  function openDataDialog() {
+    const dlg = document.getElementById('data-dialog');
+    const summary = document.getElementById('dialog-save-summary');
+    const stats = computeCreditStats();
+    if (summary) {
+      summary.innerHTML = `
+        <strong>الحالة المحفوظة حالياً:</strong><br/>
+        الخطة: <strong>${escapeHtml(getActivePlan().label)}</strong> · المنجز: <strong>${stats.totalCompleted} / 165 ساعة</strong><br/>
+        المواد المنجزة: <strong>${STATE.completedIds.length}</strong> · المسجلة حالياً: <strong>${STATE.inProgressIds.length}</strong> · عناصر الجدول المقترح: <strong>${STATE.plannedItems.length}</strong>
+      `;
+    }
+    dlg.showModal();
+  }
+
+  function exportUserPlan() {
+    const payload = {
+      app: 'ie-planner-ju',
+      exportedAt: new Date().toISOString(),
+      state: STATE
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ie-ju-plan-${STATE.planId}-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast('تم تصدير خطتك كملف JSON بنجاح!', 'success');
+  }
+
+  function importUserPlan(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        const rawState = parsed?.state || parsed;
+        if (!rawState || (!rawState.planId && !rawState.completedIds)) {
+          throw new Error('صيغة الملف غير متوافقة');
+        }
+        STATE = normalizeState(rawState);
+        STATE.testCaseMeta = null;
+        saveState();
+        document.getElementById('data-dialog')?.close();
+        showToast('تم استيراد خطتك ومطابقة الأرقام البديلة بنجاح!', 'success');
+        renderActiveTab();
+      } catch (err) {
+        showToast('تعذّر قراءة ملف JSON. تأكد من أنه ملف خطة صالح.', 'error');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // ---- Global Event Delegation ----
+  function setupEventListeners() {
+    // Tabs
+    document.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // Theme Toggle
+    document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+    });
+
+    // PWA Install Button
+    document.getElementById('btn-install-pwa')?.addEventListener('click', async () => {
+      if (!DEFERRED_INSTALL_PROMPT) return;
+      DEFERRED_INSTALL_PROMPT.prompt();
+      const res = await DEFERRED_INSTALL_PROMPT.userChoice;
+      if (res.outcome === 'accepted') showToast('تم تثبيت التطبيق بنجاح!', 'success');
+      DEFERRED_INSTALL_PROMPT = null;
+      document.getElementById('btn-install-pwa')?.classList.add('hidden');
+    });
+
+    // Data Dialog
+    document.getElementById('btn-data-menu')?.addEventListener('click', openDataDialog);
+    document.getElementById('btn-export-json')?.addEventListener('click', exportUserPlan);
+    document.getElementById('input-import-json')?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (file) importUserPlan(file);
+      e.target.value = '';
+    });
+    document.getElementById('btn-open-reset-confirm')?.addEventListener('click', () => {
+      document.getElementById('data-dialog')?.close();
+      UI.pendingConfirm = () => {
+        STATE = createDefaultState(STATE.planId);
+        try { localStorage.removeItem(BACKUP_KEY); } catch (_) {}
+        saveState();
+        showToast('تم مسح جميع البيانات والبدء من جديد.', 'info');
+        renderActiveTab();
+      };
+      document.getElementById('confirm-dialog-message').textContent = 'هل أنت متأكد من مسح جميع المواد المنجزة والإعدادات والجدول الحالي؟';
+      document.getElementById('confirm-dialog')?.showModal();
+    });
+    document.getElementById('btn-confirm-action')?.addEventListener('click', () => {
+      if (typeof UI.pendingConfirm === 'function') UI.pendingConfirm();
+      UI.pendingConfirm = null;
+      document.getElementById('confirm-dialog')?.close();
+    });
+    document.getElementById('btn-restore-user-data')?.addEventListener('click', restoreOriginalUserData);
+
+    // Close dialogs
+    document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
+      btn.addEventListener('click', () => btn.closest('dialog')?.close());
+    });
+    document.querySelectorAll('dialog.app-dialog').forEach((dlg) => {
+      dlg.addEventListener('click', (e) => {
+        if (e.target === dlg) dlg.close();
+      });
+    });
+
+    // Delegated clicks inside main & course dialog
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+
+      if (action === 'go-tab') {
+        switchTab(el.dataset.tab);
+      } else if (action === 'select-plan') {
+        const nextPlanId = el.dataset.planId;
+        if (nextPlanId !== STATE.planId) {
+          // Keep placement remaining count when switching between 2019 & 2024/2025
+          const prevStatus = getPlacementStatus();
+          STATE.planId = nextPlanId;
+          const nextPlan = getActivePlan(nextPlanId);
+          // Match closest English option by remainingCourses
+          const engMatch = nextPlan.placementExams.english.options.find((o) => o.remainingCourses === prevStatus.engTotal)
+            || nextPlan.placementExams.english.options[nextPlan.placementExams.english.options.length - 1];
+          STATE.placement.english = engMatch.key;
+          if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+          saveState();
+          renderSetupTab();
+          showToast(`تم التبديل إلى ${nextPlan.label} وتطبيق الأرقام والساعات تلقائياً.`, 'success');
+        }
+      } else if (action === 'set-target-term' || action === 'planner-set-term') {
+        STATE.targetTerm = el.dataset.term;
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
+        renderActiveTab();
+      } else if (action === 'set-course-state') {
+        const id = el.dataset.id;
+        const st = el.dataset.state;
+        STATE.completedIds = STATE.completedIds.filter((x) => x !== id);
+        STATE.inProgressIds = STATE.inProgressIds.filter((x) => x !== id);
+        if (st === 'completed') STATE.completedIds.push(id);
+        else if (st === 'in_progress') STATE.inProgressIds.push(id);
+        // Remove from planned schedule if now completed/in-progress
+        if (st === 'completed' || st === 'in_progress') {
+          STATE.plannedItems = STATE.plannedItems.filter((x) => !(x.type === 'course' && x.id === id));
+        }
+        saveState();
+        renderActiveTab();
+        if (document.getElementById('course-dialog')?.open) {
+          document.getElementById('course-dialog-body').innerHTML = renderCourseInspectorHtml(id);
+        }
+      } else if (action === 'step-generic') {
+        const kind = el.dataset.kind;
+        const field = el.dataset.field;
+        const delta = Number(el.dataset.delta);
+        if (kind === 'uni') {
+          if (field === 'completed') STATE.uniCompleted = clampInt(STATE.uniCompleted + delta, 0, 9 - STATE.uniInProgress);
+          else STATE.uniInProgress = clampInt(STATE.uniInProgress + delta, 0, 9 - STATE.uniCompleted);
+        } else {
+          if (field === 'completed') STATE.elecCompleted = clampInt(STATE.elecCompleted + delta, 0, 6 - STATE.elecInProgress);
+          else STATE.elecInProgress = clampInt(STATE.elecInProgress + delta, 0, 6 - STATE.elecCompleted);
+        }
+        saveState();
+        renderCoursesTab();
+      } else if (action === 'cycle-remedial-computer') {
+        const order = ['none', 'in_progress', 'completed'];
+        const next = order[(order.indexOf(STATE.remedialDone.computer) + 1) % order.length];
+        STATE.remedialDone.computer = next;
+        saveState();
+        renderActiveTab();
+        if (document.getElementById('course-dialog')?.open) {
+          document.getElementById('course-dialog-body').innerHTML = renderCourseInspectorHtml('1932099');
+        }
+        showToast(next === 'completed' ? '✅ تم إنهاء أساسيات الحاسوب — فُك قفل 0907101!' : 'تم تحديث حالة 1932099.', next === 'completed' ? 'success' : 'info');
+      } else if (action === 'toggle-remedial-lang') {
+        const lang = el.dataset.lang;
+        const idx = Number(el.dataset.idx);
+        const key = lang === 'arabic' ? 'arabicDone' : 'englishDone';
+        STATE.remedialDone[key] = STATE.remedialDone[key] >= idx ? idx - 1 : idx;
+        saveState();
+        renderCoursesTab();
+      } else if (action === 'mark-year-done') {
+        const maxY = Number(el.dataset.year);
+        const set = new Set(STATE.completedIds);
+        for (const c of DATA.courses) {
+          if (getSuggestedYear(c.suggested) <= maxY) set.add(c.id);
+        }
+        STATE.completedIds = [...set];
+        STATE.inProgressIds = STATE.inProgressIds.filter((x) => !set.has(x));
+        STATE.plannedItems = STATE.plannedItems.filter((x) => !(x.type === 'course' && set.has(x.id)));
+        saveState();
+        renderCoursesTab();
+        showToast(`تم تحديد مواد حتى السنة ${maxY} كمنجزة.`, 'success');
+      } else if (action === 'clear-in-progress') {
+        STATE.inProgressIds = [];
+        STATE.uniInProgress = 0;
+        STATE.elecInProgress = 0;
+        saveState();
+        renderCoursesTab();
+        showToast('تم إلغاء تحديد المواد المسجلة حالياً.', 'info');
+      } else if (action === 'clear-all-courses') {
+        UI.pendingConfirm = () => {
+          STATE.completedIds = [];
+          STATE.inProgressIds = [];
+          STATE.uniCompleted = 0;
+          STATE.uniInProgress = 0;
+          STATE.elecCompleted = 0;
+          STATE.elecInProgress = 0;
+          STATE.plannedItems = [];
+          STATE.recommendedBaselineIds = [];
+          STATE.hasCustomizedSchedule = false;
+          saveState();
+          renderCoursesTab();
+          showToast('تم مسح جميع المواد المنجزة.', 'info');
+        };
+        document.getElementById('confirm-dialog-message').textContent = 'هل تريد مسح جميع المواد المنجزة والمسجلة حالياً؟';
+        document.getElementById('confirm-dialog')?.showModal();
+      } else if (action === 'regenerate-plan') {
+        applyAutoRecommendation(false);
+        renderPlannerTab();
+      } else if (action === 'fill-remaining-plan') {
+        fillRemainingAutomatically();
+      } else if (action === 'commit-plan-in-progress') {
+        const pStatus = getPlacementStatus();
+        for (const it of STATE.plannedItems) {
+          if (it.type === 'course' && !STATE.completedIds.includes(it.id) && !STATE.inProgressIds.includes(it.id)) {
+            STATE.inProgressIds.push(it.id);
+          } else if (it.type === 'uni' && STATE.uniCompleted + STATE.uniInProgress < 9) {
+            STATE.uniInProgress++;
+          } else if (it.type === 'elec' && STATE.elecCompleted + STATE.elecInProgress < 6) {
+            STATE.elecInProgress++;
+          } else if (it.type === 'rem_comp' && pStatus.needsComputerRemedial && STATE.remedialDone.computer === 'none') {
+            STATE.remedialDone.computer = 'in_progress';
+          } else if (it.type === 'rem_ar' && pStatus.arDone + pStatus.arInProg < pStatus.arTotal) {
+            STATE.remedialDone.arabicInProgress = (STATE.remedialDone.arabicInProgress || 0) + 1;
+          } else if (it.type === 'rem_en' && pStatus.engDone + pStatus.engInProg < pStatus.engTotal) {
+            STATE.remedialDone.englishInProgress = (STATE.remedialDone.englishInProgress || 0) + 1;
+          }
+        }
+        STATE.plannedItems = [];
+        STATE.recommendedBaselineIds = [];
+        STATE.hasCustomizedSchedule = false;
+        saveState();
+        showToast('تم اعتماد الجدول كـ «مسجّل حالياً»! يمكنك مراجعته في تبويب موادي.', 'success');
+        switchTab('courses');
+      } else if (action === 'remove-plan-item') {
+        removeItemFromSchedule(el.dataset.uid);
+      } else if (action === 'add-bank-course') {
+        addCourseToSchedule(el.dataset.id);
+      } else if (action === 'add-generic-slot') {
+        addSupportItemToSchedule(el.dataset.kind);
+      } else if (action === 'set-bank-filter') {
+        UI.bankFilter = el.dataset.filter;
+        renderPlannerTab();
+      } else if (action === 'toggle-roadmap') {
+        UI.showRoadmap = !UI.showRoadmap;
+        renderPlannerTab();
+      } else if (action === 'inspect-course') {
+        openCourseDialog(el.dataset.id);
+      } else if (action === 'select-tree-node') {
+        const id = el.dataset.treeId;
+        UI.treeSelectedId = UI.treeSelectedId === id ? null : id;
+        renderTreeTab();
+        requestAnimationFrame(() => requestAnimationFrame(drawTreeEdges));
+        if (window.innerWidth <= 720 && UI.treeSelectedId) {
+          openCourseDialog(UI.treeSelectedId);
+        }
+      } else if (action === 'clear-tree-selection') {
+        UI.treeSelectedId = null;
+        renderTreeTab();
+        requestAnimationFrame(() => requestAnimationFrame(drawTreeEdges));
+      } else if (action === 'toggle-tree-compact') {
+        UI.treeCompact = !UI.treeCompact;
+        renderTreeTab();
+        requestAnimationFrame(() => requestAnimationFrame(drawTreeEdges));
+      } else if (action === 'toggle-course-in-plan') {
+        const id = el.dataset.id;
+        const existing = STATE.plannedItems.find((x) => x.type === 'course' && x.id === id);
+        if (existing) removeItemFromSchedule(existing.uid);
+        else addCourseToSchedule(id);
+        if (UI.activeTab === 'tree') {
+          renderTreeTab();
+          requestAnimationFrame(() => requestAnimationFrame(drawTreeEdges));
+        }
+        if (document.getElementById('course-dialog')?.open) {
+          document.getElementById('course-dialog-body').innerHTML = renderCourseInspectorHtml(id);
+        }
+      } else if (action === 'load-sample-selected') {
+        const sel = document.getElementById('sample-load-select');
+        const val = sel ? sel.value : UI.sampleLoadBeforeTerm;
+        loadSampleAsTestCase(val);
+      } else if (action === 'load-sample-at') {
+        loadSampleAsTestCase(el.dataset.term);
+      }
+    });
+
+    // Delegated changes (selects, checkboxes)
+    document.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.dataset.action === 'placement-change') {
+        STATE.placement[t.dataset.exam] = t.value;
+        saveState();
+        renderSetupTab();
+      } else if (t.id === 'toggle-summer-intent') {
+        STATE.summerIntent = t.checked;
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
+        renderSetupTab();
+      } else if (t.id === 'toggle-transfer-mode') {
+        STATE.transferMode = t.checked;
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
+        renderSetupTab();
+        showToast(STATE.transferMode ? 'تم تفعيل وضع الطلاب المحوّلين وإبراز مواد عنق الزجاجة.' : 'تم إيقاف وضع الطلاب المحوّلين.', 'info');
+      } else if (t.id === 'filter-year') {
+        UI.filterYear = t.value; renderCoursesTab();
+      } else if (t.id === 'filter-category') {
+        UI.filterCategory = t.value; renderCoursesTab();
+      } else if (t.id === 'filter-status') {
+        UI.filterStatus = t.value; renderCoursesTab();
+      } else if (t.id === 'sort-courses') {
+        UI.sortBy = t.value; renderCoursesTab();
+      } else if (t.id === 'sample-load-select') {
+        UI.sampleLoadBeforeTerm = t.value;
+      }
+    });
+
+    // Live search inputs (preserve focus/cursor!)
+    document.addEventListener('input', (e) => {
+      const t = e.target;
+      if (t.id === 'courses-search') {
+        UI.search = t.value;
+        const pos = t.selectionStart;
+        renderCoursesTab();
+        const next = document.getElementById('courses-search');
+        if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+      } else if (t.id === 'bank-search') {
+        UI.bankSearch = t.value;
+        const pos = t.selectionStart;
+        renderPlannerTab();
+        const next = document.getElementById('bank-search');
+        if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+      } else if (t.id === 'tree-search') {
+        UI.treeSearch = t.value;
+        const pos = t.selectionStart;
+        renderTreeTab();
+        requestAnimationFrame(() => requestAnimationFrame(drawTreeEdges));
+        const next = document.getElementById('tree-search');
+        if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+      }
+    });
+
+    // Redraw SVG edges on resize
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (UI.activeTab === 'tree') drawTreeEdges();
+      }, 120);
+    });
+  }
+
+  // ---- PWA Service Worker Registration ----
+  function registerServiceWorker() {
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      DEFERRED_INSTALL_PROMPT = e;
+      document.getElementById('btn-install-pwa')?.classList.remove('hidden');
+    });
+
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      navigator.serviceWorker.register('./sw.js').catch((err) => {
+        console.warn('Service worker registration skipped:', err);
+      });
+    }
+  }
+
+  // ---- Boot ----
+  async function init() {
+    try {
+      await loadData();
+      loadState();
+      setupEventListeners();
+      registerServiceWorker();
+
+      // Open tab from URL hash if valid and visible (never land on hidden sample tab)
+      const hash = (location.hash || '').replace('#', '');
+      if (['setup', 'courses', 'planner', 'tree'].includes(hash)) {
+        switchTab(hash);
+      } else {
+        switchTab('setup');
+      }
+    } catch (err) {
+      console.error('Initialization failed:', err);
+      const main = document.getElementById('main-content');
+      if (main) {
+        main.innerHTML = `<div class="card alert-danger" style="margin-top:24px;"><h2>تعذّر تحميل بيانات الخطة الدراسية</h2><p>تأكد من وجود الملفين <code>data/courses.json</code> و<code>data/sample-path.json</code> ثم أعد المحاولة.</p></div>`;
+      }
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

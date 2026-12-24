@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A1E23"/>
+      <stop offset="100%" stop-color="#143A45"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#48B8DA"/>
+      <stop offset="100%" stop-color="#237E9B"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="88" fill="none" stroke="#237E9B" stroke-width="4" opacity="0.35"/>
+  <g transform="translate(256 244)">
+    <path d="M-30-168 L30-168 L40-132 L72-120 L102-140 L144-98 L124-68 L136-36 L172-26 L172 34 L136 44 L124 76 L144 106 L102 148 L72 128 L40 140 L30 176 L-30 176 L-40 140 L-72 128 L-102 148 L-144 106 L-124 76 L-136 44 L-172 34 L-172-26 L-136-36 L-124-68 L-144-98 L-102-140 L-72-120 L-40-132 Z" fill="none" stroke="url(#accent)" stroke-width="13" stroke-linejoin="round" opacity="0.92"/>
+    <circle cy="4" r="98" fill="#0F2A32" stroke="#D4E6E8" stroke-width="7"/>
+    <!-- Course dependency graph inside gear -->
+    <line x1="-46" y1="-28" x2="46" y2="-28" stroke="#48B8DA" stroke-width="10" stroke-linecap="round"/>
+    <line x1="-46" y1="-28" x2="0" y2="44" stroke="#48B8DA" stroke-width="10" stroke-linecap="round"/>
+    <line x1="46" y1="-28" x2="0" y2="44" stroke="#D4E6E8" stroke-width="9" stroke-linecap="round"/>
+    <circle cx="-46" cy="-28" r="20" fill="#EFE8DD"/>
+    <circle cx="46" cy="-28" r="20" fill="#48B8DA"/>
+    <circle cx="0" cy="44" r="22" fill="#237E9B" stroke="#EFE8DD" stroke-width="7"/>
+  </g>
+  <text x="256" y="458" text-anchor="middle" fill="#D4E6E8" font-family="Cairo, Segoe UI, Tahoma, sans-serif" font-size="38" font-weight="700" letter-spacing="1">IE · JU 165</text>
+</svg>

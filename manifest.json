@@ -1,0 +1,45 @@
+{
+  "name": "مخطط الهندسة الصناعية — الجامعة الأردنية",
+  "short_name": "مخطط الصناعية",
+  "description": "تطبيق تفاعلي باللغة العربية لتخطيط الجدول الدراسي لطلاب الهندسة الصناعية في الجامعة الأردنية (165 ساعة معتمدة) مع دعم خطتي 2019 و2024/2025.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#237E9B",
+  "background_color": "#F5FAFC",
+  "categories": ["education", "productivity"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "الجدول المقترح",
+      "short_name": "الجدول",
+      "url": "./index.html#planner"
+    },
+    {
+      "name": "الشجرة التفاعلية",
+      "short_name": "الشجرة",
+      "url": "./index.html#tree"
+    },
+    {
+      "name": "اختيار المواد",
+      "short_name": "موادي",
+      "url": "./index.html#courses"
+    }
+  ]
+}
