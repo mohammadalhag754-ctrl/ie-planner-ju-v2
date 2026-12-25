@@ -1061,9 +1061,47 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 10px;
   padding-bottom: 6px;
   border-bottom: 2px solid var(--border-subtle);
+}
+.year-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.year-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-secondary);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.year-toggle-btn:hover {
+  border-color: var(--color-primary);
+  background: var(--color-tint-soft);
+}
+.year-toggle-btn.is-all-done {
+  border-color: var(--status-done-border);
+  background: var(--status-done-bg);
+  color: var(--status-done);
+}
+.year-toggle-btn input[type="checkbox"] {
+  accent-color: var(--color-primary);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
 }
 .year-group-title {
   margin: 0;
@@ -1390,6 +1428,16 @@ code {
   padding: 4px 6px;
   border-radius: 5px;
   background: var(--bg-surface-alt);
+}
+.roadmap-note {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-xs);
+  background: var(--color-tint-soft);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
 /* Empty State */

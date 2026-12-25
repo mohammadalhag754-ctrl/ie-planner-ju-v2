@@ -11,6 +11,12 @@
   const BACKUP_KEY = 'ie_ju_user_backup_v1';
   const THEME_KEY = 'ie_ju_theme';
 
+  // Key special course IDs (canonical)
+  const TRAINING_ID = '0956500';
+  const PROJ1_ID = '0976598';
+  const PROJ2_ID = '0976599';
+  const TRAINING_TIMING_NOTE = 'يُنصح بتوقيت التدريب ليكون أقرب ما يمكن للتخرج لتسهيل الانتقال المباشر لسوق العمل.';
+
   // Smart balance rules for non-major support items (remedial + uni reqs + major electives)
   const SUPPORT_BALANCE_RULES = {
     maxSupportRegular: 2,           // حد أقصى 1–2 مادة مساندة (استدراكي/جامعة/اختياري) في الفصل العادي
@@ -866,23 +872,25 @@
       const depth = CRITICAL_DEPTH.get(eff.canonicalId) || 0;
       const rank = getTermRank(eff.suggested);
       let score = 0;
-      score += remDown * (transferMode ? 22 : 12);
-      score += depth * (transferMode ? 12 : 8);
+      // Emphasize long dependency chains so bottleneck courses (e.g. 0916555 -> 0936553) are not pushed to lone trailing terms
+      score += remDown * (transferMode ? 24 : 16);
+      score += depth * (transferMode ? 14 : 12);
+      if (depth >= 2) score += 22;
+      if (remDown >= 1 && eff.difficulty >= hardThreshold) score += 16;
       score += Math.max(0, 14 - rank) * 3.5;
 
-      if (eff.canonicalId === '0976598' || eff.canonicalId === '0976599') score += 80;
-      if (eff.canonicalId === '0956500' && isSummer) score += 90;
-      if (eff.canonicalId === '0956500' && !isSummer) score -= 25;
-      if (eff.canonicalId === '0907101' && pStatus.computerCleared) score += 28;
-      if (eff.canonicalId === '0936302') score += 26;
+      if (eff.canonicalId === PROJ1_ID || eff.canonicalId === PROJ2_ID) score += 85;
+      if (eff.canonicalId === '0907101' && pStatus.computerCleared) score += 30;
+      if (eff.canonicalId === '0936302') score += 28;
+      if (eff.canonicalId === '0916555') score += 32; // unlocks 0936553 simulation
       if (eff.credits === 1 && (eff.prereqs || []).length > 0) score -= 4;
       return score;
     }
 
     function buildReason(eff, isBundledCoreq = false) {
       if (eff.deferrable) return 'مادة قابلة للتأجيل — أُدرجت كأولوية أخيرة لملء الجدول.';
-      if (eff.canonicalId === '0976598' || eff.canonicalId === '0976599') return 'مشروع تخرج (يُطرح في الفصول العادية فقط).';
-      if (eff.canonicalId === '0956500') return `تحقق شرط الساعات (${eff.minCredits} ساعة للتدريب).`;
+      if (eff.canonicalId === PROJ1_ID || eff.canonicalId === PROJ2_ID) return 'مشروع تخرج (يُطرح في الفصول العادية فقط).';
+      if (eff.canonicalId === TRAINING_ID) return `معزول حسب القاعدة (${eff.minCredits} ساعة للتدريب). ${TRAINING_TIMING_NOTE}`;
       const remDown = getRemainingDownstreamCount(eff.canonicalId, satisfied);
       if (remDown >= 5) return `عنق زجاجة — يفتح ${remDown} مادة لاحقة متبقية.`;
       if (remDown >= 2) return `أولوية مسار — ${formatCoursesWord(remDown)}.`;
@@ -891,7 +899,127 @@
       return `متاحة حسب خطة ${TERM_LABELS[eff.suggested] || ''}.`;
     }
 
-    const sortedCandidates = [...remainingCourses].sort((a, b) => scoreCourse(b) - scoreCourse(a));
+    // ---- Field Training (0956500) strict isolation & near-graduation timing ----
+    const trainingEff = getEffectiveCourse(TRAINING_ID, planId);
+    const trainingInSeed = scheduledIds.has(TRAINING_ID);
+    const trainingRemaining = Boolean(trainingEff && !satisfied.has(TRAINING_ID));
+    const trainingEligible = trainingRemaining && checkCourseEligibility(TRAINING_ID, {
+      planId,
+      completedSet,
+      inProgressSet,
+      projectedCredits,
+      computerCleared: pStatus.computerCleared,
+      termType,
+      scheduledSet: scheduledIds,
+      allowCoreqWithEligible: true
+    }).status === 'available';
+
+    const nonTrainingCoursesLeft = remainingCourses.filter((c) => c.canonicalId !== TRAINING_ID);
+    const nonTrainingCourseCredits = nonTrainingCoursesLeft.reduce((s, c) => s + c.credits, 0);
+    const otherSupportCredits = (uniAvailCount + elecAvailCount + arAvailCount + engAvailCount + compAvailCount) * 3;
+    const otherRemainingCredits = nonTrainingCourseCredits + otherSupportCredits;
+    const regCapMax = summerIntent
+      ? DATA.recommendationRules.regularCreditsWithSummer.max
+      : DATA.recommendationRules.regularCreditsWithoutSummer.max;
+    const onlyProj2AndTrainingLeft = (
+      trainingEligible &&
+      nonTrainingCoursesLeft.length === 1 &&
+      nonTrainingCoursesLeft[0].canonicalId === PROJ2_ID &&
+      uniAvailCount === 0 &&
+      elecAvailCount === 0 &&
+      arAvailCount === 0 &&
+      engAvailCount === 0 &&
+      compAvailCount === 0
+    );
+
+    // If user manually seeded 0956500, keep it isolated (no extra auto courses merged with it)
+    if (trainingInSeed) {
+      return {
+        items: scheduled.map(({ type, id, uid: u, reason }) => (type === 'course' ? { type, id, uid: u, reason } : { type, uid: u, reason })),
+        baselineIds: scheduled.filter((x) => x.type === 'course').map((x) => x.id),
+        credits: currentCredits,
+        remedialCredits,
+        totalLoad: totalLoadCredits(),
+        hardCount,
+        target,
+        projectedCredits
+      };
+    }
+
+    // When auto-generating from empty (no manual seed items), apply exact training timing rules
+    if (seedItems.length === 0 && trainingEligible) {
+      // Rule 1: Only Training + Project 2 left -> pair them in Regular Sem (NOT summer)
+      if (!isSummer && onlyProj2AndTrainingLeft) {
+        const proj2Eff = getEffectiveCourse(PROJ2_ID, planId);
+        const proj2Elig = checkCourseEligibility(PROJ2_ID, {
+          planId,
+          completedSet,
+          inProgressSet,
+          projectedCredits,
+          computerCleared: pStatus.computerCleared,
+          termType,
+          scheduledSet: new Set([TRAINING_ID, PROJ2_ID]),
+          allowCoreqWithEligible: true
+        });
+        if (proj2Eff && proj2Elig.status === 'available') {
+          const items = [
+            { type: 'course', id: TRAINING_ID, uid: uid(), reason: `فصل التخرج مع مشروع تخرج 2 فقط. ${TRAINING_TIMING_NOTE}` },
+            { type: 'course', id: PROJ2_ID, uid: uid(), reason: 'مشروع تخرج 2 (يُطرح في فصل عادي فقط) — مقترن بالتدريب في فصل التخرج.' }
+          ];
+          return {
+            items,
+            baselineIds: [TRAINING_ID, PROJ2_ID],
+            credits: trainingEff.credits + proj2Eff.credits,
+            remedialCredits: 0,
+            totalLoad: trainingEff.credits + proj2Eff.credits,
+            hardCount: proj2Eff.difficulty >= hardThreshold ? 1 : 0,
+            target,
+            projectedCredits
+          };
+        }
+      }
+
+      // Rule 2: Only Training remains -> schedule alone in any semester
+      if (otherRemainingCredits === 0) {
+        const items = [
+          { type: 'course', id: TRAINING_ID, uid: uid(), reason: `المادة الأخيرة المتبقية للتخرج. ${TRAINING_TIMING_NOTE}` }
+        ];
+        return {
+          items,
+          baselineIds: [TRAINING_ID],
+          credits: trainingEff.credits,
+          remedialCredits: 0,
+          totalLoad: trainingEff.credits,
+          hardCount: 0,
+          target,
+          projectedCredits
+        };
+      }
+
+      // Rule 3: Summer semester -> take Training ALONE only if remaining courses fit comfortably in 2 regular semesters after it
+      // Otherwise defer Training to Summer of Year 5 right before graduation
+      const maxChainRemaining = nonTrainingCoursesLeft.reduce((m, c) => Math.max(m, CRITICAL_DEPTH.get(c.canonicalId) || 0), 0);
+      if (isSummer && otherRemainingCredits <= regCapMax * 2 && maxChainRemaining <= 2) {
+        const items = [
+          { type: 'course', id: TRAINING_ID, uid: uid(), reason: `فصل صيفي مخصص للتدريب وحده (المواد المتبقية تتسع في فصلين عاديين بعده). ${TRAINING_TIMING_NOTE}` }
+        ];
+        return {
+          items,
+          baselineIds: [TRAINING_ID],
+          credits: trainingEff.credits,
+          remedialCredits: 0,
+          totalLoad: trainingEff.credits,
+          hardCount: 0,
+          target,
+          projectedCredits
+        };
+      }
+    }
+
+    // Never mix 0956500 with any other course in the normal auto-fill loops
+    const sortedCandidates = [...remainingCourses]
+      .filter((c) => c.canonicalId !== TRAINING_ID)
+      .sort((a, b) => scoreCourse(b) - scoreCourse(a));
     const nonDeferrable = sortedCandidates.filter((c) => !c.deferrable);
     const deferrable = sortedCandidates.filter((c) => c.deferrable);
 
@@ -1162,19 +1290,25 @@
     const planId = STATE.planId;
     const summerIntent = STATE.summerIntent;
     const transferMode = STATE.transferMode;
-    // Assume computer remedial is cleared after first simulated semester if needed
     const simRemedial = { ...STATE.remedialDone };
+    const hardThreshold = DATA.recommendationRules.hardThreshold;
+    const regCapMax = summerIntent
+      ? DATA.recommendationRules.regularCreditsWithSummer.max
+      : DATA.recommendationRules.regularCreditsWithoutSummer.max;
 
     const terms = [];
     const termCycle = summerIntent ? ['regular_1', 'regular_2', 'summer'] : ['regular_1', 'regular_2'];
     let startIdx = termCycle.indexOf(STATE.targetTerm);
     if (startIdx < 0) startIdx = 0;
 
-    for (let step = 0; step < 16; step++) {
+    for (let step = 0; step < 18; step++) {
       const remCourses = DATA.courses.filter((c) => !simCompleted.has(c.id));
       const remUni = DATA.genericSlots.universityRequirement.count - simUniUsed;
       const remElec = DATA.genericSlots.majorElective.count - simElecUsed;
-      if (remCourses.length === 0 && remUni <= 0 && remElec <= 0) break;
+      const remAr = Math.max(0, getPlacementStatus(planId, STATE.placement, simRemedial).arRemaining);
+      const remEn = Math.max(0, getPlacementStatus(planId, STATE.placement, simRemedial).engRemaining);
+      const remComp = getPlacementStatus(planId, STATE.placement, simRemedial).computerNeedsSchedule ? 1 : 0;
+      if (remCourses.length === 0 && remUni <= 0 && remElec <= 0 && remAr <= 0 && remEn <= 0 && remComp <= 0) break;
 
       const tType = termCycle[(startIdx + step) % termCycle.length];
       let items;
@@ -1196,7 +1330,12 @@
         items = rec.items;
       }
 
-      if (items.length === 0) break;
+      if (items.length === 0) {
+        // In summer, graduation projects are blocked so safely advance to the next regular semester
+        if (tType === 'summer') continue;
+        break;
+      }
+
       let semCredits = 0;
       const rendered = [];
       for (const it of items) {
@@ -1205,39 +1344,137 @@
           if (!eff) continue;
           semCredits += eff.credits;
           simCompleted.add(eff.canonicalId);
-          rendered.push({ label: eff.name, code: eff.displayId, credits: eff.credits, difficulty: eff.difficulty });
+          rendered.push({
+            type: 'course',
+            id: eff.canonicalId,
+            label: eff.name,
+            code: eff.displayId,
+            credits: eff.credits,
+            difficulty: eff.difficulty,
+            regularSemOnly: Boolean(eff.regularSemOnly),
+            prereqs: (eff.prereqs || []).map(canonicalizeId),
+            coreqs: (eff.coreqsOrPrereqs || []).map(canonicalizeId)
+          });
         } else if (it.type === 'uni') {
           semCredits += 3;
           simUniUsed++;
-          rendered.push({ label: 'متطلب جامعة', code: 'UNI', credits: 3, difficulty: 1.5 });
+          rendered.push({ type: 'uni', label: 'متطلب جامعة', code: 'UNI', credits: 3, difficulty: 1.5 });
         } else if (it.type === 'elec') {
           semCredits += 3;
           simElecUsed++;
-          rendered.push({ label: 'اختياري تخصص', code: 'ELEC', credits: 3, difficulty: 2.5 });
+          rendered.push({ type: 'elec', label: 'اختياري تخصص', code: 'ELEC', credits: 3, difficulty: 2.5 });
         } else if (it.type === 'rem_comp') {
           semCredits += 3;
           simRemedial.computer = 'completed';
-          rendered.push({ label: 'أساسيات الحاسوب (استدراكي)', code: '1932099', credits: 3, difficulty: 1.5 });
+          rendered.push({ type: 'rem_comp', label: 'أساسيات الحاسوب (استدراكي)', code: '1932099', credits: 3, difficulty: 1.5 });
         } else if (it.type === 'rem_ar') {
           semCredits += 3;
           simRemedial.arabicDone = (simRemedial.arabicDone || 0) + 1;
-          rendered.push({ label: 'لغة عربية استدراكية', code: 'AR-REM', credits: 3, difficulty: 1.5 });
+          rendered.push({ type: 'rem_ar', label: 'لغة عربية استدراكية', code: 'AR-REM', credits: 3, difficulty: 1.5 });
         } else if (it.type === 'rem_en') {
           semCredits += 3;
           simRemedial.englishDone = (simRemedial.englishDone || 0) + 1;
-          rendered.push({ label: 'لغة إنجليزية استدراكية', code: 'EN-REM', credits: 3, difficulty: 1.5 });
+          rendered.push({ type: 'rem_en', label: 'لغة إنجليزية استدراكية', code: 'EN-REM', credits: 3, difficulty: 1.5 });
         }
       }
 
       terms.push({
-        index: step + 1,
         termType: tType,
-        label: `الفصل القادم #${step + 1} · ${getTermDisplayLabel(tType)}`,
         credits: semCredits,
-        items: rendered
+        items: rendered,
+        hasTraining: rendered.some((x) => x.id === TRAINING_ID),
+        hasProject: rendered.some((x) => x.id === PROJ1_ID || x.id === PROJ2_ID)
       });
     }
-    return terms;
+
+    // Post-process: eliminate orphan <= 3–4 credit terms (never touch isolated training term!)
+    // Merge orphan generic/single courses into the closest comfortable regular semester without breaking prereqs or hard cap
+    const maxMergeCap = Math.max(regCapMax, 18);
+    function prereqSatisfiedBefore(item, targetIdx) {
+      if (item.type !== 'course') return true;
+      const doneBefore = new Set([...STATE.completedIds, ...STATE.inProgressIds]);
+      for (let k = 0; k < targetIdx; k++) {
+        for (const x of terms[k].items) {
+          if (x.type === 'course') doneBefore.add(x.id);
+        }
+      }
+      const inTarget = new Set(terms[targetIdx].items.filter((x) => x.type === 'course').map((x) => x.id));
+      for (const p of item.prereqs || []) {
+        if (!doneBefore.has(p)) return false;
+      }
+      for (const p of item.coreqs || []) {
+        if (!doneBefore.has(p) && !inTarget.has(p)) return false;
+      }
+      return true;
+    }
+
+    for (let i = terms.length - 1; i >= 0; i--) {
+      const t = terms[i];
+      if (t.hasTraining || t.items.length === 0 || t.credits > 4) continue;
+
+      // Try to merge all items of this orphan term into an earlier or later suitable regular semester
+      let movedAll = true;
+      const remainingItems = [];
+      for (const item of t.items) {
+        let placed = false;
+        // Prefer nearest earlier regular semester first, then nearest later regular semester
+        const candidates = [];
+        for (let j = i - 1; j >= 0; j--) candidates.push(j);
+        for (let j = i + 1; j < terms.length; j++) candidates.push(j);
+
+        for (const j of candidates) {
+          const dest = terms[j];
+          if (dest.termType === 'summer') continue;
+          if (dest.hasTraining) {
+            // Allow pairing Project 2 ONLY with Training in a regular semester
+            if (!(item.id === PROJ2_ID && dest.items.length === 1 && dest.items[0].id === TRAINING_ID)) continue;
+          }
+          if (dest.credits + item.credits > maxMergeCap) continue;
+          const destHard = dest.items.filter((x) => (x.difficulty || 0) >= hardThreshold).length;
+          if ((item.difficulty || 0) >= hardThreshold && destHard >= 1) continue;
+          if (j < i && !prereqSatisfiedBefore(item, j)) continue;
+          // If moving forward (j > i), ensure no term between i and j depends on this item
+          if (j > i && item.type === 'course') {
+            let blockedByDep = false;
+            for (let k = i + 1; k <= j; k++) {
+              if (terms[k].items.some((x) => x.type === 'course' && ((x.prereqs || []).includes(item.id) || (x.coreqs || []).includes(item.id)))) {
+                blockedByDep = true;
+                break;
+              }
+            }
+            if (blockedByDep) continue;
+          }
+          dest.items.push(item);
+          dest.credits += item.credits;
+          if (item.id === PROJ1_ID || item.id === PROJ2_ID) dest.hasProject = true;
+          placed = true;
+          break;
+        }
+        if (!placed) {
+          remainingItems.push(item);
+          movedAll = false;
+        }
+      }
+
+      if (movedAll) {
+        terms.splice(i, 1);
+      } else {
+        t.items = remainingItems;
+        t.credits = remainingItems.reduce((s, x) => s + x.credits, 0);
+      }
+    }
+
+    // Re-number labels cleanly
+    return terms.map((t, idx) => {
+      const isGradPair = t.hasTraining && t.items.length === 2 && t.items.some((x) => x.id === PROJ2_ID);
+      const isSoloTraining = t.hasTraining && t.items.length === 1;
+      const suffix = isGradPair ? ' · فصل تخرج' : (isSoloTraining ? ' · تدريب ميداني' : '');
+      return {
+        ...t,
+        index: idx + 1,
+        label: `الفصل القادم #${idx + 1} · ${getTermDisplayLabel(t.termType)}${suffix}`
+      };
+    });
   }
 
   // ---- Smart Alerts Evaluator ----
@@ -1310,6 +1547,27 @@
         icon: '⛔',
         title: 'حظر الفصل الصيفي',
         text: `${warnings.projectSummerBlock} (${summerBlockedCourses.map((c) => c.name).join('، ')})`
+      });
+    }
+
+    // 1b. Field Training (0956500) isolation & near-graduation timing notice
+    if (scheduledCourseIds.has(TRAINING_ID)) {
+      const invalidWithTraining = STATE.plannedItems.filter(
+        (it) => !(it.type === 'course' && (it.id === TRAINING_ID || it.id === PROJ2_ID))
+      );
+      if (invalidWithTraining.length > 0) {
+        alerts.push({
+          level: 'danger',
+          icon: '🏭',
+          title: 'تنبيه عزل التدريب الميداني (0956500)',
+          text: 'يُمنع دمج الاستعداد الوظيفي والتدريب الميداني مع أي مادة أخرى غير مشروع تخرج 2 (0976599) في فصل عادي.'
+        });
+      }
+      alerts.push({
+        level: 'info',
+        icon: '🎯',
+        title: 'توقيت التدريب الميداني',
+        text: TRAINING_TIMING_NOTE
       });
     }
 
@@ -1814,12 +2072,20 @@
         byYear.get(row.year).push(row);
       }
       for (const [yr, rows] of [...byYear.entries()].sort((a, b) => a[0] - b[0])) {
+        const allYearIds = DATA.courses.filter((c) => getSuggestedYear(c.suggested) === yr).map((c) => c.id);
+        const allYearDone = allYearIds.length > 0 && allYearIds.every((id) => compSet.has(id));
         const doneCount = rows.filter((r) => r.elig.status === 'completed').length;
         coursesBodyHtml += `
           <div class="courses-year-group">
             <div class="year-group-header">
               <h3 class="year-group-title">${YEAR_LABELS[yr] || `السنة ${yr}`}</h3>
-              <span class="badge badge-neutral">${doneCount} / ${rows.length} منجزة</span>
+              <div class="year-group-actions">
+                <span class="badge badge-neutral">${doneCount} / ${rows.length} منجزة</span>
+                <label class="year-toggle-btn ${allYearDone ? 'is-all-done' : ''}">
+                  <input type="checkbox" data-action="toggle-year-courses" data-year="${yr}" ${allYearDone ? 'checked' : ''} />
+                  <span>${allYearDone ? 'إلغاء تحديد السنة' : 'تحديد كل مواد السنة'}</span>
+                </label>
+              </div>
             </div>
             <div class="courses-grid">${rows.map(renderCourseChecklistCard).join('')}</div>
           </div>
@@ -2246,6 +2512,8 @@
     let roadmapHtml = '';
     if (UI.showRoadmap) {
       const terms = simulateRoadmap();
+      const regularCount = terms.filter((t) => t.termType !== 'summer').length;
+      const summerCount = terms.filter((t) => t.termType === 'summer').length;
       roadmapHtml = `
         <div class="roadmap-grid">
           ${terms.map((t) => `
@@ -2265,6 +2533,11 @@
             </article>
           `).join('')}
         </div>
+        <p class="roadmap-note">
+          📌 عدد الفصول المتوقعة للتخرج: <strong>${terms.length}</strong> فصول
+          (${regularCount} عادي${summerCount > 0 ? ` + ${summerCount} صيفي` : ''}).
+          هذه الخارطة تقريبية وقد تختلف فعلياً حسب توافر الشعب ومواعيد التسجيل.
+        </p>
       `;
     }
 
@@ -2472,10 +2745,16 @@
     // Instant contextual toast
     const hardThreshold = DATA.recommendationRules.hardThreshold;
     const hardNow = STATE.plannedItems.filter((x) => x.type === 'course' && (getEffectiveCourse(x.id)?.difficulty || 0) >= hardThreshold).length;
-    if (STATE.targetTerm === 'summer' && eff.difficulty >= hardThreshold) {
+    const hasTrainingNow = STATE.plannedItems.some((x) => x.type === 'course' && x.id === TRAINING_ID);
+    const hasInvalidWithTraining = hasTrainingNow && STATE.plannedItems.some((x) => !(x.type === 'course' && (x.id === TRAINING_ID || x.id === PROJ2_ID)));
+    if (hasInvalidWithTraining) {
+      showToast('⚠️ تحذير: يُمنع دمج التدريب الميداني (0956500) مع أي مادة أخرى غير مشروع تخرج 2 (0976599).', 'warn');
+    } else if (STATE.targetTerm === 'summer' && eff.difficulty >= hardThreshold) {
       showToast(`⚠️ تنبيه: ${eff.name} مادة صعبة في الفصل الصيفي!`, 'warn');
     } else if (STATE.targetTerm !== 'summer' && hardNow >= 2 && eff.difficulty >= hardThreshold) {
       showToast(`⚠️ تحذير: جمعت ${hardNow} مواد من تصنيف الصعوبة 4–5!`, 'warn');
+    } else if (canonicalId === TRAINING_ID) {
+      showToast(`ℹ️ ${TRAINING_TIMING_NOTE}`, 'info');
     } else if (eff.deferrable) {
       showToast(`ℹ️ ${eff.name} مادة قابلة للتأجيل.`, 'info');
     } else {
@@ -3405,7 +3684,25 @@
     // Delegated changes (selects, checkboxes)
     document.addEventListener('change', (e) => {
       const t = e.target;
-      if (t.dataset.action === 'placement-change') {
+      if (t.dataset.action === 'toggle-year-courses') {
+        const yr = Number(t.dataset.year);
+        const yearIds = DATA.courses.filter((c) => getSuggestedYear(c.suggested) === yr).map((c) => c.id);
+        const yearSet = new Set(yearIds);
+        const compSet = new Set(STATE.completedIds);
+        if (t.checked) {
+          for (const id of yearIds) compSet.add(id);
+          STATE.completedIds = [...compSet];
+          STATE.inProgressIds = STATE.inProgressIds.filter((x) => !yearSet.has(x));
+          STATE.plannedItems = STATE.plannedItems.filter((x) => !(x.type === 'course' && yearSet.has(x.id)));
+          showToast(`تم تحديد جميع مواد ${YEAR_LABELS[yr] || `السنة ${yr}`} كمنجزة.`, 'success');
+        } else {
+          STATE.completedIds = STATE.completedIds.filter((x) => !yearSet.has(x));
+          showToast(`تم إلغاء تحديد مواد ${YEAR_LABELS[yr] || `السنة ${yr}`}.`, 'info');
+        }
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
+        renderCoursesTab();
+      } else if (t.dataset.action === 'placement-change') {
         STATE.placement[t.dataset.exam] = t.value;
         if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
         else saveState();
