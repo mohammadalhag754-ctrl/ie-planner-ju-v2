@@ -101,7 +101,7 @@
   --header-height: 118px;
   --mobile-nav-height: 68px;
   --max-width: 1320px;
-  --font-sans: 'Cairo', 'Segoe UI', Tahoma, system-ui, -apple-system, sans-serif;
+  --font-sans: 'Cairo', 'IBM Plex Sans Arabic', 'Noto Sans Arabic', 'Segoe UI', Tahoma, Arial, system-ui, -apple-system, sans-serif;
 }
 
 /* Reset & Base */

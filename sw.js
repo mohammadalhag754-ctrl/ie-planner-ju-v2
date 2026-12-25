@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ie-planner-ju-v1.1.0';
+const CACHE_NAME = 'ie-planner-ju-v1.2.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -38,6 +38,42 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function isNetworkFirstRequest(request, url) {
+  if (request.mode === 'navigate') return true;
+  const p = url.pathname;
+  return (
+    p === '/' ||
+    p.endsWith('/index.html') ||
+    p.endsWith('/app.js') ||
+    p.endsWith('/styles.css') ||
+    p.endsWith('/fallback-data.js') ||
+    (p.includes('/data/') && p.endsWith('.json')) ||
+    p.endsWith('.json')
+  );
+}
+
+async function networkFirst(request, isNavigate) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const response = await fetch(request, { cache: 'no-store' });
+    if (response && response.status === 200) {
+      cache.put(request, response.clone());
+    }
+    return response;
+  } catch (err) {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    if (isNavigate) {
+      const fallbackPage = await cache.match('./index.html');
+      if (fallbackPage) return fallbackPage;
+    }
+    return new Response('أنت حالياً غير متصل بالإنترنت.', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+    });
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -62,23 +98,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for JSON data so updates appear when online, falling back to cache
-  if (url.pathname.endsWith('.json')) {
-    event.respondWith(
-      fetch(request)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return res;
-        })
-        .catch(() => caches.match(request))
-    );
+  // Network-First for HTML, JS, CSS, and JSON data so deployments update immediately
+  if (isNetworkFirstRequest(request, url)) {
+    event.respondWith(networkFirst(request, request.mode === 'navigate'));
     return;
   }
 
-  // Cache-first with background refresh (stale-while-revalidate) for app shell
+  // Cache-first with background refresh for static icons/images
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request)
@@ -91,19 +117,8 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(() => null);
 
-      if (cached) {
-        return cached;
-      }
-      return fetchPromise.then((res) => {
-        if (res) return res;
-        if (request.mode === 'navigate') {
-          return caches.match('./index.html');
-        }
-        return new Response('أنت حالياً غير متصل بالإنترنت.', {
-          status: 503,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-        });
-      });
+      if (cached) return cached;
+      return fetchPromise.then((res) => res || new Response('', { status: 504 }));
     })
   );
 });

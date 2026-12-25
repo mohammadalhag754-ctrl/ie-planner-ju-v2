@@ -365,42 +365,48 @@
   }
 
   function normalizeState(raw) {
-    const base = createDefaultState(raw?.planId && DATA.plans[raw.planId] ? raw.planId : '2024_2025');
+    const isPlainObj = raw && typeof raw === 'object' && !Array.isArray(raw);
+    const src = isPlainObj ? raw : {};
+    const safePlanId = typeof src.planId === 'string' && DATA.plans[src.planId] ? src.planId : '2024_2025';
+    const base = createDefaultState(safePlanId);
     const plan = getActivePlan(base.planId);
 
-    base.summerIntent = typeof raw?.summerIntent === 'boolean' ? raw.summerIntent : true;
-    base.transferMode = typeof raw?.transferMode === 'boolean' ? raw.transferMode : false;
-    base.targetTerm = ['regular_1', 'regular_2', 'summer'].includes(raw?.targetTerm) ? raw.targetTerm : 'regular_1';
+    base.summerIntent = typeof src.summerIntent === 'boolean' ? src.summerIntent : true;
+    base.transferMode = typeof src.transferMode === 'boolean' ? src.transferMode : false;
+    base.targetTerm = ['regular_1', 'regular_2', 'summer'].includes(src.targetTerm) ? src.targetTerm : 'regular_1';
 
     // Validate placement keys
+    const rawPlacement = src.placement && typeof src.placement === 'object' && !Array.isArray(src.placement) ? src.placement : {};
     for (const examKey of ['english', 'arabic', 'computer']) {
       const opts = plan.placementExams[examKey].options;
-      const chosen = raw?.placement?.[examKey];
+      const chosen = rawPlacement[examKey];
       base.placement[examKey] = opts.some((o) => o.key === chosen) ? chosen : opts[0].key;
     }
 
     // Remedial progress
-    if (raw?.remedialDone) {
-      base.remedialDone.computer = ['none', 'in_progress', 'completed'].includes(raw.remedialDone.computer)
-        ? raw.remedialDone.computer
+    if (src.remedialDone && typeof src.remedialDone === 'object' && !Array.isArray(src.remedialDone)) {
+      base.remedialDone.computer = ['none', 'in_progress', 'completed'].includes(src.remedialDone.computer)
+        ? src.remedialDone.computer
         : 'none';
-      base.remedialDone.arabicDone = clampInt(raw.remedialDone.arabicDone, 0, 2);
-      base.remedialDone.englishDone = clampInt(raw.remedialDone.englishDone, 0, 3);
-      base.remedialDone.arabicInProgress = clampInt(raw.remedialDone.arabicInProgress, 0, Math.max(0, 2 - base.remedialDone.arabicDone));
-      base.remedialDone.englishInProgress = clampInt(raw.remedialDone.englishInProgress, 0, Math.max(0, 3 - base.remedialDone.englishDone));
+      base.remedialDone.arabicDone = clampInt(src.remedialDone.arabicDone, 0, 2);
+      base.remedialDone.englishDone = clampInt(src.remedialDone.englishDone, 0, 3);
+      base.remedialDone.arabicInProgress = clampInt(src.remedialDone.arabicInProgress, 0, Math.max(0, 2 - base.remedialDone.arabicDone));
+      base.remedialDone.englishInProgress = clampInt(src.remedialDone.englishInProgress, 0, Math.max(0, 3 - base.remedialDone.englishDone));
     }
 
     // Canonicalize & deduplicate course IDs (altIds protection!)
     const compSet = new Set();
     const progSet = new Set();
-    if (Array.isArray(raw?.completedIds)) {
-      for (const id of raw.completedIds) {
+    if (Array.isArray(src.completedIds)) {
+      for (const id of src.completedIds) {
+        if (typeof id !== 'string') continue;
         const canon = canonicalizeId(id);
         if (COURSE_MAP.has(canon)) compSet.add(canon);
       }
     }
-    if (Array.isArray(raw?.inProgressIds)) {
-      for (const id of raw.inProgressIds) {
+    if (Array.isArray(src.inProgressIds)) {
+      for (const id of src.inProgressIds) {
+        if (typeof id !== 'string') continue;
         const canon = canonicalizeId(id);
         if (COURSE_MAP.has(canon) && !compSet.has(canon)) progSet.add(canon);
       }
@@ -410,12 +416,15 @@
 
     const maxUni = DATA.genericSlots.universityRequirement.count;
     const maxElec = DATA.genericSlots.majorElective.count;
-    base.uniCompleted = clampInt(raw?.uniCompleted, 0, maxUni);
-    base.uniInProgress = clampInt(raw?.uniInProgress, 0, maxUni - base.uniCompleted);
-    base.elecCompleted = clampInt(raw?.elecCompleted, 0, maxElec);
-    base.elecInProgress = clampInt(raw?.elecInProgress, 0, maxElec - base.elecCompleted);
+    base.uniCompleted = clampInt(src.uniCompleted, 0, maxUni);
+    base.uniInProgress = clampInt(src.uniInProgress, 0, maxUni - base.uniCompleted);
+    base.elecCompleted = clampInt(src.elecCompleted, 0, maxElec);
+    base.elecInProgress = clampInt(src.elecInProgress, 0, maxElec - base.elecCompleted);
 
-    if (Array.isArray(raw?.plannedItems)) {
+    const safeUid = (v) => (typeof v === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(v) ? v : uid());
+    const safeReason = (v) => (typeof v === 'string' ? v.slice(0, 300) : '');
+
+    if (Array.isArray(src.plannedItems)) {
       const seenCourses = new Set();
       let seenRemComp = false;
       let seenRemAr = 0;
@@ -423,54 +432,63 @@
       let seenUni = 0;
       let seenElec = 0;
       const pCheck = getPlacementStatus(base.planId, base.placement, base.remedialDone);
-      const maxUniRem = Math.max(0, DATA.genericSlots.universityRequirement.count - base.uniCompleted - base.uniInProgress);
-      const maxElecRem = Math.max(0, DATA.genericSlots.majorElective.count - base.elecCompleted - base.elecInProgress);
+      const maxUniRem = Math.max(0, maxUni - base.uniCompleted - base.uniInProgress);
+      const maxElecRem = Math.max(0, maxElec - base.elecCompleted - base.elecInProgress);
 
-      base.plannedItems = raw.plannedItems
+      base.plannedItems = src.plannedItems
         .map((it) => {
-          if (it?.type === 'course') {
+          if (!it || typeof it !== 'object') return null;
+          if (it.type === 'course') {
+            if (typeof it.id !== 'string') return null;
             const canon = canonicalizeId(it.id);
             if (!COURSE_MAP.has(canon) || compSet.has(canon) || progSet.has(canon) || seenCourses.has(canon)) {
               return null;
             }
             seenCourses.add(canon);
-            return { type: 'course', id: canon, uid: it.uid || uid(), reason: it.reason || '' };
+            return { type: 'course', id: canon, uid: safeUid(it.uid), reason: safeReason(it.reason) };
           }
-          if (it?.type === 'uni') {
+          if (it.type === 'uni') {
             if (seenUni >= maxUniRem) return null;
             seenUni++;
-            return { type: 'uni', uid: it.uid || uid(), reason: it.reason || '' };
+            return { type: 'uni', uid: safeUid(it.uid), reason: safeReason(it.reason) };
           }
-          if (it?.type === 'elec') {
+          if (it.type === 'elec') {
             if (seenElec >= maxElecRem) return null;
             seenElec++;
-            return { type: 'elec', uid: it.uid || uid(), reason: it.reason || '' };
+            return { type: 'elec', uid: safeUid(it.uid), reason: safeReason(it.reason) };
           }
-          if (it?.type === 'rem_comp') {
+          if (it.type === 'rem_comp') {
             if (seenRemComp || !pCheck.needsComputerRemedial || base.remedialDone.computer !== 'none') return null;
             seenRemComp = true;
-            return { type: 'rem_comp', uid: it.uid || uid(), reason: it.reason || '' };
+            return { type: 'rem_comp', uid: safeUid(it.uid), reason: safeReason(it.reason) };
           }
-          if (it?.type === 'rem_ar') {
+          if (it.type === 'rem_ar') {
             if (seenRemAr >= pCheck.arRemaining) return null;
             seenRemAr++;
-            return { type: 'rem_ar', uid: it.uid || uid(), reason: it.reason || '' };
+            return { type: 'rem_ar', uid: safeUid(it.uid), reason: safeReason(it.reason) };
           }
-          if (it?.type === 'rem_en') {
+          if (it.type === 'rem_en') {
             if (seenRemEn >= pCheck.engRemaining) return null;
             seenRemEn++;
-            return { type: 'rem_en', uid: it.uid || uid(), reason: it.reason || '' };
+            return { type: 'rem_en', uid: safeUid(it.uid), reason: safeReason(it.reason) };
           }
           return null;
         })
         .filter(Boolean);
     }
 
-    if (Array.isArray(raw?.recommendedBaselineIds)) {
-      base.recommendedBaselineIds = [...new Set(raw.recommendedBaselineIds.map(canonicalizeId).filter((id) => COURSE_MAP.has(id)))];
+    if (Array.isArray(src.recommendedBaselineIds)) {
+      base.recommendedBaselineIds = [...new Set(src.recommendedBaselineIds.filter((id) => typeof id === 'string').map(canonicalizeId).filter((id) => COURSE_MAP.has(id)))];
     }
-    base.hasCustomizedSchedule = Boolean(raw?.hasCustomizedSchedule);
-    base.testCaseMeta = raw?.testCaseMeta || null;
+    base.hasCustomizedSchedule = Boolean(src.hasCustomizedSchedule);
+    if (src.testCaseMeta && typeof src.testCaseMeta === 'object' && !Array.isArray(src.testCaseMeta) && typeof src.testCaseMeta.label === 'string') {
+      base.testCaseMeta = {
+        label: src.testCaseMeta.label.slice(0, 160),
+        upToTerm: typeof src.testCaseMeta.upToTerm === 'string' ? src.testCaseMeta.upToTerm.slice(0, 20) : ''
+      };
+    } else {
+      base.testCaseMeta = null;
+    }
     return base;
   }
 
@@ -484,11 +502,15 @@
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        STATE = normalizeState(JSON.parse(saved));
-        return;
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          STATE = normalizeState(parsed);
+          return;
+        }
+        throw new Error('Invalid state structure in localStorage');
       }
     } catch (e) {
-      console.warn('Could not read localStorage:', e);
+      console.warn('Could not read or validate localStorage; falling back to default state:', e);
     }
     STATE = createDefaultState('2024_2025');
   }
@@ -2014,9 +2036,37 @@
   // ---- TAB 3: PLANNER ----
   function renderPlannerTab() {
     const container = document.getElementById('panel-planner');
-    // Auto-generate on first entry if empty and user hasn't explicitly customized
-    if (STATE.plannedItems.length === 0 && !STATE.hasCustomizedSchedule) {
-      applyAutoRecommendation(true);
+    // Auto-generate if empty OR if only generic/support slots remain while eligible major courses exist (when not customized)
+    if (!STATE.hasCustomizedSchedule) {
+      const hasPlannedCourse = STATE.plannedItems.some((x) => x.type === 'course');
+      const needsInitial = STATE.plannedItems.length === 0;
+      let needsMajorRefill = false;
+      if (!needsInitial && !hasPlannedCourse) {
+        const preCompSet = new Set(STATE.completedIds);
+        const preProgSet = new Set(STATE.inProgressIds);
+        const preStats = computeCreditStats();
+        const prePStatus = getPlacementStatus();
+        const targetNow = getCreditTargetRange(STATE.targetTerm, STATE.summerIntent);
+        const hardThreshold = DATA.recommendationRules.hardThreshold;
+        needsMajorRefill = DATA.courses.some((c) => {
+          if (preCompSet.has(c.id) || preProgSet.has(c.id)) return false;
+          const eff = getEffectiveCourse(c.id);
+          if (!eff || eff.difficulty >= hardThreshold && targetNow.maxHard === 0) return false;
+          const el = checkCourseEligibility(c.id, {
+            planId: STATE.planId,
+            completedSet: preCompSet,
+            inProgressSet: preProgSet,
+            projectedCredits: preStats.totalProjected,
+            computerCleared: prePStatus.computerCleared,
+            termType: STATE.targetTerm,
+            allowCoreqWithEligible: true
+          });
+          return el.status === 'available';
+        });
+      }
+      if (needsInitial || needsMajorRefill) {
+        applyAutoRecommendation(true);
+      }
     }
 
     const evalRes = evaluateScheduleAlerts();
@@ -2051,7 +2101,7 @@
           if (!sm) return '';
           const isRem = !sm.countsToward165;
           return `
-            <div class="plan-item-card ${isRem ? 'is-remedial-item' : 'is-generic'}" draggable="true" data-drag-kind="planned" data-uid="${it.uid}">
+            <div class="plan-item-card ${isRem ? 'is-remedial-item' : 'is-generic'}" draggable="true" data-drag-kind="planned" data-uid="${escapeHtml(it.uid)}">
               <div class="plan-item-main">
                 <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                   <span class="course-code">${escapeHtml(sm.code)}</span>
@@ -2062,7 +2112,7 @@
                 <p class="plan-item-reason">${escapeHtml(it.reason || sm.note)}</p>
               </div>
               <div class="plan-item-actions">
-                <button type="button" class="btn btn-xs btn-danger-outline" data-action="remove-plan-item" data-uid="${it.uid}" aria-label="إزالة ${escapeHtml(sm.title)}">× إزالة</button>
+                <button type="button" class="btn btn-xs btn-danger-outline" data-action="remove-plan-item" data-uid="${escapeHtml(it.uid)}" aria-label="إزالة ${escapeHtml(sm.title)}">× إزالة</button>
               </div>
             </div>
           `;
@@ -2074,7 +2124,7 @@
         const isHard = eff.difficulty >= DATA.recommendationRules.hardThreshold;
         const isBN = remDown >= 4;
         return `
-          <div class="plan-item-card ${isHard ? 'is-hard' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="true" data-drag-kind="planned" data-uid="${it.uid}" data-id="${eff.canonicalId}">
+          <div class="plan-item-card ${isHard ? 'is-hard' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="true" data-drag-kind="planned" data-uid="${escapeHtml(it.uid)}" data-id="${escapeHtml(eff.canonicalId)}">
             <div class="plan-item-main">
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <span class="course-code">${escapeHtml(eff.displayId)}</span>
@@ -2088,8 +2138,8 @@
               ${it.reason ? `<p class="plan-item-reason">${escapeHtml(it.reason)}</p>` : ''}
             </div>
             <div class="plan-item-actions">
-              <button type="button" class="btn btn-xs btn-ghost" data-action="inspect-course" data-id="${eff.canonicalId}" title="تفاصيل المادة">تفاصيل</button>
-              <button type="button" class="btn btn-xs btn-danger-outline" data-action="remove-plan-item" data-uid="${it.uid}" aria-label="إزالة ${escapeHtml(eff.name)}">× إزالة</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-action="inspect-course" data-id="${escapeHtml(eff.canonicalId)}" title="تفاصيل المادة">تفاصيل</button>
+              <button type="button" class="btn btn-xs btn-danger-outline" data-action="remove-plan-item" data-uid="${escapeHtml(it.uid)}" aria-label="إزالة ${escapeHtml(eff.name)}">× إزالة</button>
             </div>
           </div>
         `;
@@ -2821,7 +2871,7 @@
 
     // Loader dropdown options
     const loadOptions = sems.map((s) =>
-      `<option value="${escapeHtml(s.term)}" ${UI.sampleLoadBeforeTerm === s.term ? 'selected' : ''}>قبل ${escapeHtml(s.label)} (${s.term})</option>`
+      `<option value="${escapeHtml(s.term)}" ${UI.sampleLoadBeforeTerm === s.term ? 'selected' : ''}>قبل ${escapeHtml(s.label)} (${escapeHtml(s.term)})</option>`
     ).join('') + `<option value="FULL" ${UI.sampleLoadBeforeTerm === 'FULL' ? 'selected' : ''}>كامل السجل المنجز (165 ساعة)</option>`;
 
     // Semester cards with automatic overload diagnosis
@@ -2855,12 +2905,12 @@
       }).join('');
 
       const extraChips = (s.extraCourses || []).map((rawId) =>
-        `<span class="sc-chip is-extra-chip" title="خارج الـ 165 ساعة">${escapeHtml(SAMPLE_EXTRA_LABELS[rawId] || 'مادة إضافية')} (${rawId})</span>`
+        `<span class="sc-chip is-extra-chip" title="خارج الـ 165 ساعة">${escapeHtml(SAMPLE_EXTRA_LABELS[rawId] || 'مادة إضافية')} (${escapeHtml(rawId)})</span>`
       ).join('');
 
       const failedChips = (s.failed || []).map((rawId) => {
         const eff = getEffectiveCourse(canonicalizeId(rawId), '2019');
-        return `<span class="sc-chip is-failed-chip">رسوب وأعيدت: ${escapeHtml(eff ? eff.name : rawId)} (${rawId})</span>`;
+        return `<span class="sc-chip is-failed-chip">رسوب وأعيدت: ${escapeHtml(eff ? eff.name : rawId)} (${escapeHtml(rawId)})</span>`;
       }).join('');
 
       return `
@@ -2877,7 +2927,7 @@
             ${hardInSem.length >= 2 ? `<span class="badge badge-danger">${hardInSem.length} مواد صعبة معاً!</span>` : ''}
           </div>
           <div class="sample-courses-list">${courseChips}${extraChips}${failedChips}</div>
-          ${hardInSem.length >= 2 ? `<p class="course-note" style="color:var(--status-danger);">🔍 التشخيص: تكديس ${hardInSem.map((c) => `${c.name} (${c.difficulty})`).join(' + ')} سبّب ضغطاً واضحاً.</p>` : ''}
+          ${hardInSem.length >= 2 ? `<p class="course-note" style="color:var(--status-danger);">🔍 التشخيص: تكديس ${hardInSem.map((c) => `${escapeHtml(c.name)} (${escapeHtml(c.difficulty)})`).join(' + ')} سبّب ضغطاً واضحاً.</p>` : ''}
           <div style="margin-top:auto; padding-top:4px;">
             <button type="button" class="btn btn-xs btn-secondary" data-action="load-sample-at" data-term="${escapeHtml(s.term)}">اختبار المحرك قبل هذا الفصل</button>
           </div>
@@ -2890,7 +2940,7 @@
         <div class="sample-hero-top">
           <div>
             <h2>${escapeHtml(SAMPLE.studentLabel)}</h2>
-            <p>سجل حقيقي لـ ${sems.length} فصلاً دراسياً يوضح كيف يرفع التوازن المعدل (مثل ${bestSem?.label} بمعدل ${bestSem?.semGPA})، وكيف يهبط المعدل عند تكديس المواد الصعبة في ${overloadCount} فصول.</p>
+            <p>سجل حقيقي لـ ${sems.length} فصلاً دراسياً يوضح كيف يرفع التوازن المعدل (مثل ${escapeHtml(bestSem?.label || '')} بمعدل ${escapeHtml(bestSem?.semGPA ?? '')})، وكيف يهبط المعدل عند تكديس المواد الصعبة في ${overloadCount} فصول.</p>
           </div>
           <div class="setup-hero-stats">
             <div class="hero-stat"><strong>${SAMPLE.finalGPA.toFixed(2)}</strong><span>المعدل التراكمي</span></div>
@@ -3057,22 +3107,38 @@
   }
 
   function importUserPlan(file) {
+    if (!file) return;
     const reader = new FileReader();
+    reader.onerror = () => {
+      showToast('تعذّرت قراءة الملف المحدد.', 'error');
+    };
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result));
-        const rawState = parsed?.state || parsed;
-        if (!rawState || (!rawState.planId && !rawState.completedIds)) {
+        const text = String(reader.result || '').trim();
+        if (!text) throw new Error('الملف فارغ');
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           throw new Error('صيغة الملف غير متوافقة');
+        }
+        const rawState = (parsed.state && typeof parsed.state === 'object' && !Array.isArray(parsed.state))
+          ? parsed.state
+          : parsed;
+        if (!rawState.planId && !Array.isArray(rawState.completedIds) && !Array.isArray(rawState.plannedItems)) {
+          throw new Error('بيانات الخطة غير مكتملة');
         }
         STATE = normalizeState(rawState);
         STATE.testCaseMeta = null;
-        saveState();
+        if (!STATE.hasCustomizedSchedule) {
+          applyAutoRecommendation(true);
+        } else {
+          saveState();
+        }
         document.getElementById('data-dialog')?.close();
         showToast('تم استيراد خطتك ومطابقة الأرقام البديلة بنجاح!', 'success');
         renderActiveTab();
       } catch (err) {
-        showToast('تعذّر قراءة ملف JSON. تأكد من أنه ملف خطة صالح.', 'error');
+        console.warn('Import failed:', err);
+        showToast('تعذّر استيراد ملف JSON. تأكد من أنه ملف خطة صالح وسليم.', 'error');
       }
     };
     reader.readAsText(file);
@@ -3180,7 +3246,8 @@
         if (st === 'completed' || st === 'in_progress') {
           STATE.plannedItems = STATE.plannedItems.filter((x) => !(x.type === 'course' && x.id === id));
         }
-        saveState();
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
         renderActiveTab();
         if (document.getElementById('course-dialog')?.open) {
           document.getElementById('course-dialog-body').innerHTML = renderCourseInspectorHtml(id);
@@ -3196,13 +3263,15 @@
           if (field === 'completed') STATE.elecCompleted = clampInt(STATE.elecCompleted + delta, 0, 6 - STATE.elecInProgress);
           else STATE.elecInProgress = clampInt(STATE.elecInProgress + delta, 0, 6 - STATE.elecCompleted);
         }
-        saveState();
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
         renderCoursesTab();
       } else if (action === 'cycle-remedial-computer') {
         const order = ['none', 'in_progress', 'completed'];
         const next = order[(order.indexOf(STATE.remedialDone.computer) + 1) % order.length];
         STATE.remedialDone.computer = next;
-        saveState();
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
         renderActiveTab();
         if (document.getElementById('course-dialog')?.open) {
           document.getElementById('course-dialog-body').innerHTML = renderCourseInspectorHtml('1932099');
@@ -3213,7 +3282,8 @@
         const idx = Number(el.dataset.idx);
         const key = lang === 'arabic' ? 'arabicDone' : 'englishDone';
         STATE.remedialDone[key] = STATE.remedialDone[key] >= idx ? idx - 1 : idx;
-        saveState();
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
         renderCoursesTab();
       } else if (action === 'mark-year-done') {
         const maxY = Number(el.dataset.year);
@@ -3224,14 +3294,16 @@
         STATE.completedIds = [...set];
         STATE.inProgressIds = STATE.inProgressIds.filter((x) => !set.has(x));
         STATE.plannedItems = STATE.plannedItems.filter((x) => !(x.type === 'course' && set.has(x.id)));
-        saveState();
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
         renderCoursesTab();
         showToast(`تم تحديد مواد حتى السنة ${maxY} كمنجزة.`, 'success');
       } else if (action === 'clear-in-progress') {
         STATE.inProgressIds = [];
         STATE.uniInProgress = 0;
         STATE.elecInProgress = 0;
-        saveState();
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
         renderCoursesTab();
         showToast('تم إلغاء تحديد المواد المسجلة حالياً.', 'info');
       } else if (action === 'clear-all-courses') {
@@ -3335,7 +3407,8 @@
       const t = e.target;
       if (t.dataset.action === 'placement-change') {
         STATE.placement[t.dataset.exam] = t.value;
-        saveState();
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
         renderSetupTab();
       } else if (t.id === 'toggle-summer-intent') {
         STATE.summerIntent = t.checked;
