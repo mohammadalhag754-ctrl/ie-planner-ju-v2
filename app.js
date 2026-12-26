@@ -95,6 +95,8 @@
     filterCategory: 'all',
     filterStatus: 'all',
     sortBy: 'suggested',
+    openYears: null,
+    expandedCourseIds: new Set(),
     bankFilter: 'available', // available | deferrable | locked
     bankSearch: '',
     showRoadmap: false,
@@ -1767,6 +1769,9 @@
     }
 
     renderActiveTab();
+    if (tabName === 'courses') {
+      requestAnimationFrame(updateStickyHeaderOffset);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -1973,13 +1978,140 @@
   }
 
   // ---- TAB 2: COURSES CHECKLIST ----
+  function updateStickyHeaderOffset() {
+    const header = document.querySelector('.app-header');
+    if (!header) return;
+    const h = Math.round(header.getBoundingClientRect().height);
+    if (h > 0) {
+      document.documentElement.style.setProperty('--header-actual-height', `${h}px`);
+    }
+  }
+
+  function getCurrentStudentYear(compSet) {
+    for (let yr = 1; yr <= 5; yr++) {
+      const yearCourses = DATA.courses.filter((c) => getSuggestedYear(c.suggested) === yr);
+      if (yearCourses.length > 0 && yearCourses.some((c) => !compSet.has(c.id))) {
+        return yr;
+      }
+    }
+    return 5;
+  }
+
+  function buildCoursesListHtml(stats, pStatus, compSet, progSet, satisfied) {
+    const q = UI.search.trim().toLowerCase();
+    const isFiltering = Boolean(q || UI.filterStatus !== 'all');
+
+    const enriched = DATA.courses
+      .map((c) => {
+        const eff = getEffectiveCourse(c.id);
+        const elig = checkCourseEligibility(c.id, {
+          planId: STATE.planId,
+          completedSet: compSet,
+          inProgressSet: progSet,
+          projectedCredits: stats.totalProjected,
+          computerCleared: pStatus.computerCleared,
+          termType: 'regular_1',
+          allowCoreqWithEligible: true
+        });
+        const remDown = getRemainingDownstreamCount(c.id, satisfied);
+        return { eff, elig, remDown, year: getSuggestedYear(eff.suggested) };
+      })
+      .sort((a, b) => getTermRank(a.eff.suggested) - getTermRank(b.eff.suggested));
+
+    const matchesFilter = ({ eff, elig }) => {
+      if (UI.filterStatus === 'completed' && elig.status !== 'completed') return false;
+      if (UI.filterStatus === 'remaining' && elig.status === 'completed') return false;
+      if (UI.filterStatus === 'available' && elig.status !== 'available') return false;
+      if (UI.filterStatus === 'hard' && eff.difficulty < 4) return false;
+      if (q) {
+        const hay = [eff.name, eff.displayId, eff.canonicalId, ...eff.otherIds].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    };
+
+    const byYearAll = new Map();
+    const byYearMatched = new Map();
+    for (let yr = 1; yr <= 5; yr++) {
+      byYearAll.set(yr, []);
+      byYearMatched.set(yr, []);
+    }
+    for (const row of enriched) {
+      const yr = row.year;
+      if (!byYearAll.has(yr)) byYearAll.set(yr, []);
+      if (!byYearMatched.has(yr)) byYearMatched.set(yr, []);
+      byYearAll.get(yr).push(row);
+      if (matchesFilter(row)) byYearMatched.get(yr).push(row);
+    }
+
+    let html = '';
+    let visibleYears = 0;
+
+    for (const yr of [...byYearAll.keys()].sort((a, b) => a - b)) {
+      const allRows = byYearAll.get(yr) || [];
+      if (allRows.length === 0) continue;
+      const matchedRows = byYearMatched.get(yr) || [];
+      if (isFiltering && matchedRows.length === 0) continue;
+
+      visibleYears++;
+      const totalYearCredits = allRows.reduce((s, r) => s + r.eff.credits, 0);
+      const doneYearCredits = allRows
+        .filter((r) => compSet.has(r.eff.canonicalId))
+        .reduce((s, r) => s + r.eff.credits, 0);
+      const yearPct = totalYearCredits > 0 ? Math.min(100, Math.round((doneYearCredits / totalYearCredits) * 100)) : 0;
+      const allYearDone = allRows.every((r) => compSet.has(r.eff.canonicalId));
+      const isOpen = isFiltering ? true : UI.openYears.has(yr);
+
+      html += `
+        <section class="year-accordion ${isOpen ? 'is-open' : ''} ${allYearDone ? 'is-complete' : ''}" data-year="${yr}">
+          <div class="year-accordion-header" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" data-action="toggle-year-accordion" data-year="${yr}">
+            <div class="year-acc-right">
+              <span class="year-acc-chevron" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </span>
+              <div class="year-acc-title-block">
+                <div class="year-acc-title-line">
+                  <h3 class="year-acc-title">${YEAR_LABELS[yr] || `السنة ${yr}`} — <span class="ltr-num">${doneYearCredits}/${totalYearCredits}</span> ساعة</h3>
+                  ${isFiltering ? `<span class="badge badge-available year-match-badge">${matchedRows.length}</span>` : ''}
+                </div>
+                <div class="year-mini-progress" aria-label="نسبة إنجاز ${YEAR_LABELS[yr] || `السنة ${yr}`}: ${yearPct}%">
+                  <div class="year-mini-fill ${allYearDone ? 'done' : ''}" style="width:${yearPct}%"></div>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="year-done-btn ${allYearDone ? 'is-all-done' : ''}" data-action="toggle-year-done" data-year="${yr}" title="${allYearDone ? 'اضغط لإلغاء تحديد جميع مواد السنة' : 'تحديد جميع مواد السنة كمنجزة'}">
+              ${allYearDone ? 'السنة منجزة ✓' : 'السنة منجزة'}
+            </button>
+          </div>
+          <div class="year-accordion-body-wrap" aria-hidden="${isOpen ? 'false' : 'true'}">
+            <div class="year-accordion-body-inner">
+              <div class="courses-rows-list">
+                ${matchedRows.map((row) => renderCourseCompactRow(row, compSet, progSet, satisfied)).join('')}
+              </div>
+            </div>
+          </div>
+        </section>
+      `;
+    }
+
+    if (visibleYears === 0) {
+      return `<div class="card empty-state"><strong>لا توجد مواد مطابقة للبحث أو الفلتر.</strong>جرّب مسح نص البحث أو اختيار «الكل».</div>`;
+    }
+    return html;
+  }
+
   function renderCoursesTab() {
     const container = document.getElementById('panel-courses');
+    if (!container) return;
     const stats = computeCreditStats();
     const pStatus = getPlacementStatus();
     const compSet = new Set(STATE.completedIds);
     const progSet = new Set(STATE.inProgressIds);
     const satisfied = new Set([...compSet, ...progSet]);
+
+    if (!UI.openYears) {
+      UI.openYears = new Set([getCurrentStudentYear(compSet)]);
+    }
 
     // Remedial track card (if needed)
     let remedialHtml = '';
@@ -2021,149 +2153,50 @@
       `;
     }
 
-    // Filter & sort courses
-    const q = UI.search.trim().toLowerCase();
-    const list = DATA.courses
-      .map((c) => {
-        const eff = getEffectiveCourse(c.id);
-        const elig = checkCourseEligibility(c.id, {
-          planId: STATE.planId,
-          completedSet: compSet,
-          inProgressSet: progSet,
-          projectedCredits: stats.totalProjected,
-          computerCleared: pStatus.computerCleared,
-          termType: 'regular_1',
-          allowCoreqWithEligible: true
-        });
-        const remDown = getRemainingDownstreamCount(c.id, satisfied);
-        return { eff, elig, remDown, year: getSuggestedYear(eff.suggested) };
-      })
-      .filter(({ eff, elig, remDown, year }) => {
-        if (UI.filterYear !== 'all' && String(year) !== UI.filterYear) return false;
-        if (UI.filterCategory !== 'all' && eff.category !== UI.filterCategory) return false;
-        if (UI.filterStatus === 'completed' && elig.status !== 'completed') return false;
-        if (UI.filterStatus === 'in_progress' && elig.status !== 'in_progress') return false;
-        if (UI.filterStatus === 'available' && elig.status !== 'available') return false;
-        if (UI.filterStatus === 'locked' && elig.status !== 'locked') return false;
-        if (UI.filterStatus === 'deferrable' && !eff.deferrable) return false;
-        if (UI.filterStatus === 'bottleneck' && remDown < 4) return false;
-        if (q) {
-          const hay = [eff.name, eff.displayId, eff.canonicalId, ...eff.otherIds].join(' ').toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-
-    list.sort((a, b) => {
-      if (UI.sortBy === 'bottleneck') return b.remDown - a.remDown || getTermRank(a.eff.suggested) - getTermRank(b.eff.suggested);
-      if (UI.sortBy === 'difficulty') return b.eff.difficulty - a.eff.difficulty;
-      if (UI.sortBy === 'credits') return b.eff.credits - a.eff.credits;
-      return getTermRank(a.eff.suggested) - getTermRank(b.eff.suggested);
-    });
-
-    // Group by year if sorted by suggested
-    let coursesBodyHtml = '';
-    if (list.length === 0) {
-      coursesBodyHtml = `<div class="card empty-state"><strong>لا توجد مواد مطابقة للبحث أو التصفية.</strong>جرّب مسح نص البحث أو تغيير الفلتر.</div>`;
-    } else if (UI.sortBy === 'suggested') {
-      const byYear = new Map();
-      for (const row of list) {
-        if (!byYear.has(row.year)) byYear.set(row.year, []);
-        byYear.get(row.year).push(row);
-      }
-      for (const [yr, rows] of [...byYear.entries()].sort((a, b) => a[0] - b[0])) {
-        const allYearIds = DATA.courses.filter((c) => getSuggestedYear(c.suggested) === yr).map((c) => c.id);
-        const allYearDone = allYearIds.length > 0 && allYearIds.every((id) => compSet.has(id));
-        const doneCount = rows.filter((r) => r.elig.status === 'completed').length;
-        coursesBodyHtml += `
-          <div class="courses-year-group">
-            <div class="year-group-header">
-              <h3 class="year-group-title">${YEAR_LABELS[yr] || `السنة ${yr}`}</h3>
-              <div class="year-group-actions">
-                <span class="badge badge-neutral">${doneCount} / ${rows.length} منجزة</span>
-                <label class="year-toggle-btn ${allYearDone ? 'is-all-done' : ''}">
-                  <input type="checkbox" data-action="toggle-year-courses" data-year="${yr}" ${allYearDone ? 'checked' : ''} />
-                  <span>${allYearDone ? 'إلغاء تحديد السنة' : 'تحديد كل مواد السنة'}</span>
-                </label>
-              </div>
-            </div>
-            <div class="courses-grid">${rows.map(renderCourseChecklistCard).join('')}</div>
-          </div>
-        `;
-      }
-    } else {
-      coursesBodyHtml = `<div class="courses-grid">${list.map(renderCourseChecklistCard).join('')}</div>`;
-    }
+    const coursesBodyHtml = buildCoursesListHtml(stats, pStatus, compSet, progSet, satisfied);
+    const activeFilter = ['all', 'completed', 'remaining', 'available', 'hard'].includes(UI.filterStatus) ? UI.filterStatus : 'all';
+    const filters = [
+      { key: 'all', label: 'الكل' },
+      { key: 'completed', label: 'منجزة' },
+      { key: 'remaining', label: 'متبقية' },
+      { key: 'available', label: 'متاحة الآن' },
+      { key: 'hard', label: 'صعبة' }
+    ];
 
     container.innerHTML = `
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">اختيار المواد المنجزة والمسجلة حالياً</h2>
-          <p class="section-sub">انقر لتحديد حالة كل مادة. تتم مطابقة الأرقام البديلة (<code>altIds</code>) تلقائياً بين خطتي 2019 و2024/2025 لمنع التكرار.</p>
+      <!-- Sticky Overall Progress + Search & Filters Dock -->
+      <div class="courses-sticky-dock">
+        <div class="courses-sticky-progress">
+          <div class="sticky-progress-row">
+            <div class="sticky-progress-label">
+              <strong>منجز <span class="ltr-num">${stats.totalCompleted}</span> من <span class="ltr-num">${stats.totalPlan}</span> ساعة</strong>
+              ${stats.totalInProgress > 0 ? `<span class="sticky-prog-chip">مسجّل حالياً: <span class="ltr-num">${stats.totalInProgress}</span></span>` : ''}
+            </div>
+            <span class="sticky-progress-pct ltr-num">${stats.pctCompleted}%</span>
+          </div>
+          <div class="progress-track sticky-progress-track">
+            <div class="progress-fill done" style="width:${stats.pctCompleted}%"></div>
+          </div>
         </div>
-        <button type="button" class="btn btn-primary" data-action="go-tab" data-tab="planner">عرض الجدول المقترح ←</button>
-      </div>
 
-      <!-- KPI Summary -->
-      <div class="kpi-grid">
-        <div class="kpi-card kpi-good">
-          <div class="kpi-label">الساعات المنجزة</div>
-          <div class="kpi-value"><span class="ltr-num">${stats.totalCompleted} / ${stats.totalPlan}</span></div>
-          <div class="kpi-sub">نسبة الإنجاز: ${stats.pctCompleted}%</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">المسجلة حالياً (هذا الفصل)</div>
-          <div class="kpi-value"><span class="ltr-num">${stats.totalInProgress}</span></div>
-          <div class="kpi-sub">ساعات متوقعة بعد الحالي: ${stats.totalProjected}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">الساعات المتبقية للتخرج</div>
-          <div class="kpi-value"><span class="ltr-num">${stats.remainingCredits}</span></div>
-          <div class="kpi-sub">من أصل 165 ساعة معتمدة</div>
-        </div>
-        <div class="kpi-card ${stats.totalProjected >= getActivePlan().trainingMinCredits ? 'kpi-good' : ''}">
-          <div class="kpi-label">أهلية التدريب الميداني</div>
-          <div class="kpi-value"><span class="ltr-num">${stats.totalProjected} / ${getActivePlan().trainingMinCredits}</span></div>
-          <div class="kpi-sub">${stats.totalProjected >= getActivePlan().trainingMinCredits ? '✅ مؤهل للتدريب' : `متبقي ${getActivePlan().trainingMinCredits - stats.totalProjected} ساعة`}</div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-bottom: 18px;">
-        <div style="display:flex; justify-content:space-between; font-size:0.84rem; font-weight:700; margin-bottom:6px;">
-          <span>التقدم الكلي نحو التخرج</span>
-          <span>${stats.pctCompleted}% منجز (${stats.pctProjected}% مع المسجّل حالياً)</span>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill done" style="width:${stats.pctCompleted}%"></div>
-        </div>
-        <div class="cat-progress-grid">
-          <div class="cat-prog-item">
-            <div class="cat-prog-head"><span>متطلب جامعة</span><span class="ltr-num">${stats.uniComp + stats.uniProg}/${stats.split.university}</span></div>
-            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.round(((stats.uniComp + stats.uniProg) / stats.split.university) * 100))}%"></div></div>
+        <div class="courses-sticky-controls">
+          <div class="search-wrap courses-search-wrap">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="courses-search" class="form-input courses-search-input" placeholder="ابحث باسم المادة أو الرقم أو altId..." value="${escapeHtml(UI.search)}" autocomplete="off" />
+            <button type="button" id="courses-search-clear" class="search-clear-btn ${UI.search ? '' : 'hidden'}" data-action="clear-courses-search" aria-label="مسح البحث">×</button>
           </div>
-          <div class="cat-prog-item">
-            <div class="cat-prog-head"><span>متطلب كلية</span><span class="ltr-num">${stats.collegeComp + stats.collegeProg}/${stats.split.college}</span></div>
-            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.round(((stats.collegeComp + stats.collegeProg) / stats.split.college) * 100))}%"></div></div>
-          </div>
-          <div class="cat-prog-item">
-            <div class="cat-prog-head"><span>تخصص إجباري</span><span class="ltr-num">${stats.majorComp + stats.majorProg}/${stats.split.majorMandatory}</span></div>
-            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.round(((stats.majorComp + stats.majorProg) / stats.split.majorMandatory) * 100))}%"></div></div>
-          </div>
-          <div class="cat-prog-item">
-            <div class="cat-prog-head"><span>اختياري تخصص</span><span class="ltr-num">${stats.elecComp + stats.elecProg}/${stats.split.majorElective}</span></div>
-            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.round(((stats.elecComp + stats.elecProg) / stats.split.majorElective) * 100))}%"></div></div>
+          <div class="filter-chips" role="group" aria-label="تصفية المواد">
+            ${filters.map((f) => `<button type="button" class="filter-chip ${activeFilter === f.key ? 'active' : ''}" data-action="set-courses-filter" data-filter="${f.key}" aria-pressed="${activeFilter === f.key ? 'true' : 'false'}">${f.label}</button>`).join('')}
           </div>
         </div>
       </div>
 
-      ${remedialHtml}
-
-      <!-- University & Major Electives Steppers -->
-      <div class="steppers-row">
-        <div class="card stepper-card">
+      <!-- Compact Support Steppers (University Req & Major Electives) -->
+      <div class="steppers-row courses-steppers-compact">
+        <div class="card stepper-card stepper-compact">
           <div class="stepper-info">
-            <strong>متطلبات الجامعة (من أصل 9 مواد)</strong>
-            <span>كل مادة = 3 ساعات (المجموع 27 ساعة). المتبقي: ${9 - STATE.uniCompleted - STATE.uniInProgress}</span>
+            <strong>متطلبات الجامعة <span class="stepper-count-tag ltr-num">${stats.uniComp + stats.uniProg}/${stats.split.university} س</span></strong>
+            <span>9 مواد × 3 ساعات · المتبقي: ${9 - STATE.uniCompleted - STATE.uniInProgress}</span>
           </div>
           <div class="stepper-controls">
             <div class="stepper-pair">
@@ -2175,7 +2208,7 @@
               </div>
             </div>
             <div class="stepper-pair">
-              <span class="stepper-pair-label">مسجلة حالياً</span>
+              <span class="stepper-pair-label">مسجلة</span>
               <div class="stepper-box">
                 <button type="button" data-action="step-generic" data-kind="uni" data-field="inProgress" data-delta="-1" aria-label="إنقاص متطلبات الجامعة المسجلة" ${STATE.uniInProgress <= 0 ? 'disabled' : ''}>−</button>
                 <output>${STATE.uniInProgress}</output>
@@ -2185,10 +2218,10 @@
           </div>
         </div>
 
-        <div class="card stepper-card">
+        <div class="card stepper-card stepper-compact">
           <div class="stepper-info">
-            <strong>اختياري التخصص (من أصل 6 مواد)</strong>
-            <span>كل مادة = 3 ساعات (المجموع 18 ساعة). المتبقي: ${6 - STATE.elecCompleted - STATE.elecInProgress}</span>
+            <strong>اختياري التخصص <span class="stepper-count-tag ltr-num">${stats.elecComp + stats.elecProg}/${stats.split.majorElective} س</span></strong>
+            <span>6 مواد × 3 ساعات · المتبقي: ${6 - STATE.elecCompleted - STATE.elecInProgress}</span>
           </div>
           <div class="stepper-controls">
             <div class="stepper-pair">
@@ -2200,7 +2233,7 @@
               </div>
             </div>
             <div class="stepper-pair">
-              <span class="stepper-pair-label">مسجلة حالياً</span>
+              <span class="stepper-pair-label">مسجلة</span>
               <div class="stepper-box">
                 <button type="button" data-action="step-generic" data-kind="elec" data-field="inProgress" data-delta="-1" aria-label="إنقاص اختياري التخصص المسجل" ${STATE.elecInProgress <= 0 ? 'disabled' : ''}>−</button>
                 <output>${STATE.elecInProgress}</output>
@@ -2211,91 +2244,103 @@
         </div>
       </div>
 
-      <!-- Search & Filter Toolbar -->
-      <div class="toolbar">
-        <div class="search-wrap">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="search" id="courses-search" class="form-input" placeholder="ابحث باسم المادة أو الرقم أو الرقم البديل (altId)..." value="${escapeHtml(UI.search)}" />
+      ${remedialHtml}
+
+      <!-- Year Accordions -->
+      <div id="courses-list-wrap" class="courses-accordions-wrap">${coursesBodyHtml}</div>
+
+      <!-- Secondary Actions Footer -->
+      <div class="courses-footer-bar">
+        <div class="bulk-actions" style="margin-bottom:0;">
+          <button type="button" class="btn btn-sm btn-ghost" data-action="clear-in-progress">إلغاء المسجّل حالياً</button>
+          <button type="button" class="btn btn-sm btn-danger-outline" data-action="clear-all-courses">مسح جميع المواد</button>
         </div>
-        <select id="filter-year" class="form-select" aria-label="تصفية حسب السنة">
-          <option value="all" ${UI.filterYear === 'all' ? 'selected' : ''}>كل السنوات</option>
-          <option value="1" ${UI.filterYear === '1' ? 'selected' : ''}>السنة الأولى</option>
-          <option value="2" ${UI.filterYear === '2' ? 'selected' : ''}>السنة الثانية</option>
-          <option value="3" ${UI.filterYear === '3' ? 'selected' : ''}>السنة الثالثة</option>
-          <option value="4" ${UI.filterYear === '4' ? 'selected' : ''}>السنة الرابعة</option>
-          <option value="5" ${UI.filterYear === '5' ? 'selected' : ''}>السنة الخامسة</option>
-        </select>
-        <select id="filter-category" class="form-select" aria-label="تصفية حسب المتطلب">
-          <option value="all" ${UI.filterCategory === 'all' ? 'selected' : ''}>كل الفئات</option>
-          <option value="college" ${UI.filterCategory === 'college' ? 'selected' : ''}>متطلبات الكلية</option>
-          <option value="major_mandatory" ${UI.filterCategory === 'major_mandatory' ? 'selected' : ''}>التخصص الإجباري</option>
-        </select>
-        <select id="filter-status" class="form-select" aria-label="تصفية حسب الحالة">
-          <option value="all" ${UI.filterStatus === 'all' ? 'selected' : ''}>كل الحالات</option>
-          <option value="available" ${UI.filterStatus === 'available' ? 'selected' : ''}>متاحة الآن</option>
-          <option value="locked" ${UI.filterStatus === 'locked' ? 'selected' : ''}>مغلقة</option>
-          <option value="completed" ${UI.filterStatus === 'completed' ? 'selected' : ''}>منجزة</option>
-          <option value="in_progress" ${UI.filterStatus === 'in_progress' ? 'selected' : ''}>مسجلة حالياً</option>
-          <option value="bottleneck" ${UI.filterStatus === 'bottleneck' ? 'selected' : ''}>عنق زجاجة</option>
-          <option value="deferrable" ${UI.filterStatus === 'deferrable' ? 'selected' : ''}>قابلة للتأجيل</option>
-        </select>
-        <select id="sort-courses" class="form-select" aria-label="ترتيب المواد">
-          <option value="suggested" ${UI.sortBy === 'suggested' ? 'selected' : ''}>ترتيب حسب الخطة</option>
-          <option value="bottleneck" ${UI.sortBy === 'bottleneck' ? 'selected' : ''}>الأكثر فتحاً للمواد</option>
-          <option value="difficulty" ${UI.sortBy === 'difficulty' ? 'selected' : ''}>الأعلى صعوبة</option>
-          <option value="credits" ${UI.sortBy === 'credits' ? 'selected' : ''}>الأعلى ساعات</option>
-        </select>
+        <button type="button" class="btn btn-primary btn-sm" data-action="go-tab" data-tab="planner">عرض الجدول المقترح ←</button>
       </div>
-
-      <div class="bulk-actions">
-        <button type="button" class="btn btn-sm btn-secondary" data-action="mark-year-done" data-year="1">تحديد السنة 1 منجزة</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-action="mark-year-done" data-year="2">تحديد سنتين (1+2) منجزة</button>
-        <button type="button" class="btn btn-sm btn-ghost" data-action="clear-in-progress">إلغاء المسجّل حالياً</button>
-        <button type="button" class="btn btn-sm btn-danger-outline" data-action="clear-all-courses">مسح جميع المواد</button>
-      </div>
-
-      <div id="courses-list-wrap">${coursesBodyHtml}</div>
     `;
+
+    updateStickyHeaderOffset();
   }
 
-  function renderCourseChecklistCard({ eff, elig, remDown }) {
+  function renderCourseCompactRow({ eff, elig, remDown }, compSet, progSet, satisfied) {
     const diff = getDifficultyInfo(eff.difficulty);
-    const isComp = STATE.completedIds.includes(eff.canonicalId);
-    const isProg = STATE.inProgressIds.includes(eff.canonicalId);
-    const stateCls = isComp ? 'state-completed' : isProg ? 'state-in_progress' : elig.status === 'locked' ? 'state-locked' : 'state-none';
+    const isComp = compSet.has(eff.canonicalId);
+    const isProg = progSet.has(eff.canonicalId);
+    const isExpanded = UI.expandedCourseIds.has(eff.canonicalId);
+    const stateCls = isComp ? 'state-completed' : isProg ? 'state-in_progress' : elig.status === 'locked' ? 'state-locked' : 'state-available';
     const isBN = remDown >= 4 && !isComp;
-    const altNote = eff.otherIds.length ? `<span class="badge badge-neutral" title="أرقام بديلة مطابقة">بديل: <span class="ltr-num">${escapeHtml(eff.otherIds.join('/'))}</span></span>` : '';
+
+    // Prerequisites & Corequisites HTML
+    const prereqIds = (eff.prereqs || []).map(canonicalizeId);
+    const coreqIds = (eff.coreqs || []).map(canonicalizeId);
+    let reqsHtml = '';
+    if (prereqIds.length > 0 || coreqIds.length > 0 || eff.minCredits > 0) {
+      const chips = [];
+      for (const pid of prereqIds) {
+        const peff = getEffectiveCourse(pid);
+        const ok = satisfied.has(pid);
+        chips.push(`<span class="req-chip ${ok ? 'is-met' : 'is-missing'}">${ok ? '✓' : '○'} سابق: ${escapeHtml(peff ? peff.name : pid)} <span class="ltr-num">(${escapeHtml(peff ? peff.displayId : pid)})</span></span>`);
+      }
+      for (const cid of coreqIds) {
+        const ceff = getEffectiveCourse(cid);
+        const ok = satisfied.has(cid);
+        chips.push(`<span class="req-chip ${ok ? 'is-met' : 'is-coreq'}">🔗 متزامن: ${escapeHtml(ceff ? ceff.name : cid)} <span class="ltr-num">(${escapeHtml(ceff ? ceff.displayId : cid)})</span></span>`);
+      }
+      if (eff.minCredits > 0) {
+        const stats = computeCreditStats();
+        const ok = stats.totalProjected >= eff.minCredits;
+        chips.push(`<span class="req-chip ${ok ? 'is-met' : 'is-missing'}">${ok ? '✓' : '○'} يتطلب <span class="ltr-num">${eff.minCredits}</span> ساعة منجزة</span>`);
+      }
+      reqsHtml = `<div class="course-detail-reqs">${chips.join('')}</div>`;
+    }
+
+    const altNote = eff.otherIds.length
+      ? `<span class="badge badge-neutral" title="أرقام بديلة مطابقة">بديل: <span class="ltr-num">${escapeHtml(eff.otherIds.join('/'))}</span></span>`
+      : '';
 
     return `
-      <article class="course-card ${stateCls} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}">
-        <div class="course-top">
-          <div>
-            <span class="course-code">${escapeHtml(eff.displayId)} · ${TERM_LABELS[eff.suggested] || ''}</span>
-            <h4 class="course-name">${escapeHtml(eff.name)}</h4>
+      <div class="course-row-item ${stateCls} ${isExpanded ? 'is-expanded' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" data-course-id="${eff.canonicalId}">
+        <div class="course-row-main" role="button" tabindex="0" aria-expanded="${isExpanded ? 'true' : 'false'}" data-action="toggle-course-expand" data-id="${eff.canonicalId}">
+          <label class="course-row-check-wrap" data-action="stop-prop">
+            <input type="checkbox" class="course-row-check" data-action="toggle-course-done" data-id="${eff.canonicalId}" ${isComp ? 'checked' : ''} aria-label="تحديد ${escapeHtml(eff.name)} كمنجزة" />
+          </label>
+          <div class="course-row-title-wrap">
+            <span class="course-row-name">${escapeHtml(eff.name)}</span>
+            ${isProg ? '<span class="row-status-dot is-progress" title="مسجلة حالياً">مسجلة</span>' : ''}
+            ${!isComp && !isProg && elig.status === 'locked' ? '<span class="row-status-dot is-locked" title="مغلقة">🔒</span>' : ''}
           </div>
-          <span class="badge badge-neutral">${formatCreditsWord(eff.credits)}</span>
+          <div class="course-row-meta">
+            <span class="course-row-code ltr-num">${escapeHtml(eff.displayId)}</span>
+            <span class="course-row-credits">${formatCreditsWord(eff.credits)}</span>
+          </div>
+          <span class="course-row-chevron" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </span>
         </div>
 
-        <div class="course-meta">
-          <span class="diff-badge ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
-          <span class="badge badge-neutral">${CATEGORY_LABELS[eff.category] || ''}</span>
-          ${isBN ? `<span class="badge badge-bottleneck">عنق زجاجة · يفتح ${remDown}</span>` : remDown > 0 && !isComp ? `<span class="badge badge-available">${formatCoursesWord(remDown)}</span>` : ''}
-          ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
-          ${eff.regularSemOnly ? `<span class="badge badge-danger">فصل عادي فقط</span>` : ''}
-          ${elig.status === 'locked' ? `<span class="badge badge-locked">مغلقة</span>` : ''}
-          ${altNote}
+        <div class="course-row-details-wrap" aria-hidden="${isExpanded ? 'false' : 'true'}">
+          <div class="course-row-details-inner">
+            <div class="course-row-details">
+              <div class="course-detail-top">
+                <div class="course-detail-badges">
+                  <span class="diff-badge ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
+                  ${isBN ? `<span class="badge badge-bottleneck">عنق زجاجة · يفتح ${remDown}</span>` : remDown > 0 && !isComp ? `<span class="badge badge-available">${formatCoursesWord(remDown)}</span>` : ''}
+                  ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
+                  ${eff.regularSemOnly ? `<span class="badge badge-danger">فصل عادي فقط</span>` : `<span class="badge badge-neutral">عادي / صيفي</span>`}
+                  ${altNote}
+                </div>
+                <button type="button" class="inprog-toggle-btn ${isProg ? 'is-active' : ''}" data-action="toggle-course-inprogress" data-id="${eff.canonicalId}">
+                  ${isProg ? '✓ مسجلة حالياً' : 'مسجلة حالياً'}
+                </button>
+              </div>
+              ${reqsHtml}
+              ${elig.status === 'locked' && elig.reasons.length ? `<p class="course-note">🔒 ${escapeHtml(elig.reasons[0])}</p>` : ''}
+              ${elig.coreqHint && elig.status === 'available' ? `<p class="course-note">🔗 ${escapeHtml(elig.coreqHint)}</p>` : ''}
+              ${eff.note ? `<p class="course-note">💡 ${escapeHtml(eff.note)}</p>` : ''}
+            </div>
+          </div>
         </div>
-
-        ${elig.status === 'locked' && elig.reasons.length ? `<p class="course-note">🔒 ${escapeHtml(elig.reasons[0])}</p>` : ''}
-        ${elig.coreqHint && elig.status === 'available' ? `<p class="course-note">🔗 ${escapeHtml(elig.coreqHint)}</p>` : ''}
-        ${eff.note && elig.status !== 'locked' ? `<p class="course-note">💡 ${escapeHtml(eff.note)}</p>` : ''}
-
-        <div class="course-state-bar" role="group" aria-label="حالة ${escapeHtml(eff.name)}">
-          <button type="button" class="state-btn ${!isComp && !isProg ? 'active-none' : ''}" data-action="set-course-state" data-id="${eff.canonicalId}" data-state="none">لم تُنجز</button>
-          <button type="button" class="state-btn ${isProg ? 'active-in_progress' : ''}" data-action="set-course-state" data-id="${eff.canonicalId}" data-state="in_progress">مسجلة حالياً</button>
-          <button type="button" class="state-btn ${isComp ? 'active-completed' : ''}" data-action="set-course-state" data-id="${eff.canonicalId}" data-state="completed">منجزة ✓</button>
-        </div>
-      </article>
+      </div>
     `;
   }
 
@@ -3514,6 +3559,87 @@
         if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
         else saveState();
         renderActiveTab();
+      } else if (action === 'stop-prop') {
+        e.stopPropagation();
+      } else if (action === 'toggle-year-accordion') {
+        const yr = Number(el.dataset.year);
+        if (!UI.openYears) UI.openYears = new Set();
+        const section = el.closest('.year-accordion');
+        const nextOpen = !(section ? section.classList.contains('is-open') : UI.openYears.has(yr));
+        if (nextOpen) UI.openYears.add(yr);
+        else UI.openYears.delete(yr);
+        if (section) {
+          section.classList.toggle('is-open', nextOpen);
+          el.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+          section.querySelector('.year-accordion-body-wrap')?.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
+        }
+      } else if (action === 'toggle-year-done') {
+        e.stopPropagation();
+        const yr = Number(el.dataset.year);
+        const yearIds = DATA.courses.filter((c) => getSuggestedYear(c.suggested) === yr).map((c) => c.id);
+        const yearSet = new Set(yearIds);
+        const compSet = new Set(STATE.completedIds);
+        const allDone = yearIds.length > 0 && yearIds.every((id) => compSet.has(id));
+        if (!allDone) {
+          for (const id of yearIds) compSet.add(id);
+          STATE.completedIds = [...compSet];
+          STATE.inProgressIds = STATE.inProgressIds.filter((x) => !yearSet.has(x));
+          STATE.plannedItems = STATE.plannedItems.filter((x) => !(x.type === 'course' && yearSet.has(x.id)));
+          showToast(`تم تحديد جميع مواد ${YEAR_LABELS[yr] || `السنة ${yr}`} كمنجزة.`, 'success');
+        } else {
+          STATE.completedIds = STATE.completedIds.filter((x) => !yearSet.has(x));
+          showToast(`تم إلغاء تحديد مواد ${YEAR_LABELS[yr] || `السنة ${yr}`}.`, 'info');
+        }
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
+        renderCoursesTab();
+      } else if (action === 'toggle-course-expand') {
+        if (e.target.closest('.course-row-check-wrap') || e.target.closest('.course-row-check')) return;
+        const id = el.dataset.id;
+        const item = el.closest('.course-row-item');
+        const nextOpen = !UI.expandedCourseIds.has(id);
+        if (nextOpen) UI.expandedCourseIds.add(id);
+        else UI.expandedCourseIds.delete(id);
+        if (item) {
+          item.classList.toggle('is-expanded', nextOpen);
+          el.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+          item.querySelector('.course-row-details-wrap')?.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
+        }
+      } else if (action === 'toggle-course-inprogress') {
+        e.stopPropagation();
+        const id = el.dataset.id;
+        const wasProg = STATE.inProgressIds.includes(id);
+        STATE.completedIds = STATE.completedIds.filter((x) => x !== id);
+        STATE.inProgressIds = STATE.inProgressIds.filter((x) => x !== id);
+        if (!wasProg) {
+          STATE.inProgressIds.push(id);
+          STATE.plannedItems = STATE.plannedItems.filter((x) => !(x.type === 'course' && x.id === id));
+        }
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
+        renderCoursesTab();
+      } else if (action === 'set-courses-filter') {
+        UI.filterStatus = el.dataset.filter || 'all';
+        renderCoursesTab();
+      } else if (action === 'clear-courses-search') {
+        UI.search = '';
+        const input = document.getElementById('courses-search');
+        if (input) input.value = '';
+        const clearBtn = document.getElementById('courses-search-clear');
+        if (clearBtn) clearBtn.classList.add('hidden');
+        const listWrap = document.getElementById('courses-list-wrap');
+        if (listWrap) {
+          const stats = computeCreditStats();
+          const pStatus = getPlacementStatus();
+          const compSet = new Set(STATE.completedIds);
+          const progSet = new Set(STATE.inProgressIds);
+          const satisfied = new Set([...compSet, ...progSet]);
+          if (!UI.openYears) UI.openYears = new Set([getCurrentStudentYear(compSet)]);
+          listWrap.innerHTML = buildCoursesListHtml(stats, pStatus, compSet, progSet, satisfied);
+        } else {
+          renderCoursesTab();
+        }
+        document.getElementById('courses-search')?.focus();
       } else if (action === 'set-course-state') {
         const id = el.dataset.id;
         const st = el.dataset.state;
@@ -3684,7 +3810,20 @@
     // Delegated changes (selects, checkboxes)
     document.addEventListener('change', (e) => {
       const t = e.target;
-      if (t.dataset.action === 'toggle-year-courses') {
+      if (t.dataset.action === 'toggle-course-done') {
+        e.stopPropagation();
+        const id = t.dataset.id;
+        const checked = t.checked;
+        STATE.completedIds = STATE.completedIds.filter((x) => x !== id);
+        STATE.inProgressIds = STATE.inProgressIds.filter((x) => x !== id);
+        if (checked) {
+          STATE.completedIds.push(id);
+          STATE.plannedItems = STATE.plannedItems.filter((x) => !(x.type === 'course' && x.id === id));
+        }
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
+        renderCoursesTab();
+      } else if (t.dataset.action === 'toggle-year-courses') {
         const yr = Number(t.dataset.year);
         const yearIds = DATA.courses.filter((c) => getSuggestedYear(c.suggested) === yr).map((c) => c.id);
         const yearSet = new Set(yearIds);
@@ -3736,10 +3875,23 @@
       const t = e.target;
       if (t.id === 'courses-search') {
         UI.search = t.value;
-        const pos = t.selectionStart;
-        renderCoursesTab();
-        const next = document.getElementById('courses-search');
-        if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+        const clearBtn = document.getElementById('courses-search-clear');
+        if (clearBtn) clearBtn.classList.toggle('hidden', !UI.search);
+        const listWrap = document.getElementById('courses-list-wrap');
+        if (listWrap) {
+          const stats = computeCreditStats();
+          const pStatus = getPlacementStatus();
+          const compSet = new Set(STATE.completedIds);
+          const progSet = new Set(STATE.inProgressIds);
+          const satisfied = new Set([...compSet, ...progSet]);
+          if (!UI.openYears) UI.openYears = new Set([getCurrentStudentYear(compSet)]);
+          listWrap.innerHTML = buildCoursesListHtml(stats, pStatus, compSet, progSet, satisfied);
+        } else {
+          const pos = t.selectionStart;
+          renderCoursesTab();
+          const next = document.getElementById('courses-search');
+          if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+        }
       } else if (t.id === 'bank-search') {
         UI.bankSearch = t.value;
         const pos = t.selectionStart;
@@ -3756,12 +3908,23 @@
       }
     });
 
-    // Redraw SVG edges on resize
+    // Keyboard accessibility for accordions and expandable course rows
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const target = e.target;
+      if (target.matches?.('.year-accordion-header, .course-row-main')) {
+        e.preventDefault();
+        target.click();
+      }
+    });
+
+    // Redraw SVG edges & update sticky offset on resize
     let resizeTimer;
     window.addEventListener('resize', () => {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         if (UI.activeTab === 'tree') drawTreeEdges();
+        if (UI.activeTab === 'courses') updateStickyHeaderOffset();
       }, 120);
     });
   }

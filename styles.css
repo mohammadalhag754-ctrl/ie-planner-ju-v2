@@ -1206,6 +1206,522 @@ code {
 .state-btn.active-in_progress { background: var(--status-progress); color: #FFFFFF; border-color: var(--status-progress); }
 .state-btn.active-completed { background: var(--status-done); color: #FFFFFF; border-color: var(--status-done); }
 
+/* ==========================================================================
+   Redesigned Courses Tab: Sticky Dock + Year Accordions + Compact Rows
+   ========================================================================== */
+.courses-sticky-dock {
+  position: sticky;
+  top: var(--header-actual-height, var(--header-height));
+  z-index: 40;
+  background: var(--bg-page);
+  padding: 10px 0 12px;
+  margin-top: -8px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  box-shadow: 0 8px 18px -14px rgba(15, 42, 51, 0.25);
+}
+
+.courses-sticky-progress {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  box-shadow: var(--shadow-xs);
+}
+.sticky-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.sticky-progress-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.94rem;
+  color: var(--text-primary);
+}
+.sticky-prog-chip {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--status-progress-bg);
+  color: var(--status-progress);
+  border: 1px solid var(--status-progress-border);
+}
+.sticky-progress-pct {
+  font-size: 0.92rem;
+  font-weight: 900;
+  color: var(--status-done);
+  font-variant-numeric: tabular-nums;
+}
+.sticky-progress-track {
+  height: 8px;
+}
+
+.courses-sticky-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.courses-search-wrap {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.courses-search-input {
+  padding-inline-end: 34px;
+  height: 40px;
+  font-size: 0.9rem;
+  background: var(--bg-surface);
+}
+.search-clear-btn {
+  position: absolute;
+  inset-inline-end: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: var(--bg-tint-soft);
+  color: var(--text-secondary);
+  font-size: 1rem;
+  line-height: 1;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.search-clear-btn:hover {
+  background: var(--bg-tint);
+  color: var(--text-primary);
+}
+.search-clear-btn.hidden {
+  display: none;
+}
+
+.filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  max-width: 100%;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.filter-chips::-webkit-scrollbar { display: none; }
+.filter-chip {
+  flex: 0 0 auto;
+  padding: 6px 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.filter-chip:hover {
+  border-color: var(--color-primary);
+  background: var(--color-tint-subtle);
+}
+.filter-chip.active {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-primary-text);
+}
+
+/* Compact Steppers */
+.courses-steppers-compact {
+  margin-bottom: 14px;
+  gap: 10px;
+}
+.stepper-compact {
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+}
+.stepper-count-tag {
+  display: inline-block;
+  margin-inline-start: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-tint-soft);
+  color: var(--brand-petrol);
+}
+
+/* Year Accordions */
+.courses-accordions-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.year-accordion {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.16s ease;
+}
+.year-accordion.is-open {
+  border-color: var(--border-strong);
+}
+.year-accordion.is-complete {
+  border-color: var(--status-done-border);
+}
+.year-accordion-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease;
+}
+.year-accordion-header:hover {
+  background: var(--bg-surface-alt);
+}
+.year-accordion-header:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+.year-acc-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.year-acc-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--brand-petrol);
+  transition: transform 0.22s ease;
+  flex: 0 0 auto;
+}
+.year-accordion.is-open .year-acc-chevron {
+  transform: rotate(180deg);
+}
+.year-acc-title-block {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.year-acc-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.year-acc-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+.year-match-badge {
+  font-size: 0.72rem;
+  padding: 1px 7px;
+}
+.year-mini-progress {
+  margin-top: 6px;
+  width: 100%;
+  max-width: 240px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--bg-tint-soft);
+  overflow: hidden;
+}
+.year-mini-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--color-primary);
+  transition: width 0.28s ease;
+}
+.year-mini-fill.done {
+  background: var(--status-done);
+}
+.year-done-btn {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--color-secondary);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.year-done-btn:hover {
+  border-color: var(--color-primary);
+  background: var(--color-tint-subtle);
+  color: var(--color-primary);
+}
+.year-done-btn.is-all-done {
+  border-color: var(--status-done-border);
+  background: var(--status-done-bg);
+  color: var(--status-done);
+}
+
+.year-accordion-body-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.24s ease;
+}
+.year-accordion.is-open .year-accordion-body-wrap {
+  grid-template-rows: 1fr;
+}
+.year-accordion-body-inner {
+  overflow: hidden;
+}
+.courses-rows-list {
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Compact Course Rows */
+.course-row-item {
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  transition: background 0.14s ease;
+}
+.course-row-item:last-child {
+  border-bottom: none;
+}
+.course-row-item.state-completed {
+  background: var(--status-done-bg);
+}
+.course-row-item.state-in_progress {
+  background: var(--status-progress-bg);
+}
+.course-row-item.state-locked .course-row-name {
+  color: var(--text-muted);
+}
+.course-row-item.transfer-highlight {
+  box-shadow: inset 3px 0 0 var(--status-bottleneck);
+}
+
+.course-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease;
+}
+.course-row-main:hover {
+  background: rgba(35, 126, 155, 0.045);
+}
+.course-row-main:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.course-row-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.course-row-check {
+  width: 19px;
+  height: 19px;
+  margin: 0;
+  accent-color: var(--status-done);
+  cursor: pointer;
+}
+
+.course-row-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.course-row-name {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.course-row-item.state-completed .course-row-name {
+  color: var(--status-done);
+}
+.row-status-dot {
+  flex: 0 0 auto;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+}
+.row-status-dot.is-progress {
+  background: var(--status-progress);
+  color: #FFFFFF;
+}
+.row-status-dot.is-locked {
+  background: transparent;
+  padding: 0;
+  font-size: 0.78rem;
+}
+
+.course-row-meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.course-row-code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--brand-petrol);
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.course-row-credits {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+}
+.course-row-item.state-completed .course-row-credits {
+  background: var(--bg-surface);
+  border-color: var(--status-done-border);
+}
+
+.course-row-chevron {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: transform 0.2s ease, color 0.14s ease;
+}
+.course-row-item.is-expanded .course-row-chevron {
+  transform: rotate(180deg);
+  color: var(--color-primary);
+}
+
+/* Smooth Expandable Details */
+.course-row-details-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.22s ease;
+}
+.course-row-item.is-expanded .course-row-details-wrap {
+  grid-template-rows: 1fr;
+}
+.course-row-details-inner {
+  overflow: hidden;
+}
+.course-row-details {
+  padding: 10px 14px 12px 14px;
+  padding-inline-start: 42px;
+  border-top: 1px dashed var(--border-subtle);
+  background: var(--bg-surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.course-detail-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.course-detail-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.inprog-toggle-btn {
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--status-progress-border);
+  background: var(--bg-surface);
+  color: var(--status-progress);
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.inprog-toggle-btn:hover {
+  background: var(--status-progress-bg);
+}
+.inprog-toggle-btn.is-active {
+  background: var(--status-progress);
+  border-color: var(--status-progress);
+  color: #FFFFFF;
+}
+
+.course-detail-reqs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.req-chip {
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+.req-chip.is-met {
+  border-color: var(--status-done-border);
+  background: var(--status-done-bg);
+  color: var(--status-done);
+}
+.req-chip.is-missing {
+  border-color: var(--status-locked-border);
+  background: var(--status-locked-bg);
+  color: var(--status-locked);
+}
+.req-chip.is-coreq {
+  border-color: var(--status-progress-border);
+  background: var(--status-progress-bg);
+  color: var(--status-progress);
+}
+
+.courses-footer-bar {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 /* Difficulty indicator dots */
 .diff-badge {
   display: inline-flex;
@@ -1929,5 +2445,18 @@ code {
   .kpi-value { font-size: 1.3rem; }
   .cat-progress-grid { grid-template-columns: 1fr 1fr; }
   .courses-grid { grid-template-columns: 1fr; }
+  .courses-sticky-dock { padding: 8px 0 10px; }
+  .courses-sticky-progress { padding: 8px 11px; margin-bottom: 8px; }
+  .courses-sticky-controls { flex-direction: column; align-items: stretch; gap: 8px; }
+  .courses-search-wrap { flex: none; width: 100%; }
+  .year-accordion-header { padding: 10px 11px; gap: 8px; }
+  .year-acc-title { font-size: 0.9rem; }
+  .year-done-btn { padding: 5px 9px; font-size: 0.73rem; }
+  .course-row-main { padding: 10px 11px; gap: 8px; }
+  .course-row-name { font-size: 0.86rem; white-space: normal; }
+  .course-row-meta { flex-direction: column; align-items: flex-end; gap: 2px; }
+  .course-row-credits { padding: 1px 6px; font-size: 0.7rem; }
+  .course-row-code { font-size: 0.72rem; }
+  .course-row-details { padding: 10px 11px 12px; }
   .tree-inspector { display: none; }
 }
