@@ -97,8 +97,12 @@
     sortBy: 'suggested',
     openYears: null,
     expandedCourseIds: new Set(),
-    bankFilter: 'available', // available | deferrable | locked
+    bankFilter: 'all_addable', // all_addable | available | support | deferrable | locked
     bankSearch: '',
+    bankOpen: false,
+    bankLockedOpen: false,
+    summaryDetailsOpen: false,
+    toolsOpen: false,
     showRoadmap: false,
     treeCompact: false,
     treeSelectedId: null,
@@ -1769,7 +1773,7 @@
     }
 
     renderActiveTab();
-    if (tabName === 'courses') {
+    if (tabName === 'courses' || tabName === 'planner') {
       requestAnimationFrame(updateStickyHeaderOffset);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2345,6 +2349,216 @@
   }
 
   // ---- TAB 3: PLANNER ----
+  function formatSupportDisplayCode(code) {
+    return code === 'UNI-SLOT' ? 'خانة متطلب جامعة' : code;
+  }
+
+  function renderBankItemCard(item, isSupport) {
+    if (isSupport) {
+      const s = item;
+      const isRem = !s.meta.countsToward165;
+      const displayCode = formatSupportDisplayCode(s.meta.code);
+      return `
+        <div class="plan-item-card plan-item-compact ${isRem ? 'is-remedial-item' : 'is-generic'}" draggable="true" data-drag-kind="bank-support" data-support-type="${s.type}">
+          <div class="plan-item-main">
+            <h4 class="plan-item-title">${escapeHtml(s.meta.title)}</h4>
+            <div class="plan-item-subline">
+              <span class="course-code">${escapeHtml(displayCode)}</span>
+              <span class="subline-dot">·</span>
+              <span>${isRem ? 'خارج 165' : '3 ساعات'}</span>
+              <span class="subline-dot">·</span>
+              <span>متبقي ${s.remaining}</span>
+            </div>
+          </div>
+          <div class="plan-item-actions">
+            <button type="button" class="btn btn-xs btn-primary" data-action="add-generic-slot" data-kind="${s.type}">+ إضافة</button>
+          </div>
+        </div>
+      `;
+    }
+    const { eff, elig, remDown } = item;
+    const diff = getDifficultyInfo(eff.difficulty);
+    const isLocked = elig.status === 'locked';
+    const isBN = remDown >= 4;
+    const singleBadge = isBN
+      ? `<span class="badge badge-bottleneck">يفتح ${remDown} مواد</span>`
+      : elig.summerBlocked
+        ? `<span class="badge badge-danger">ممنوعة بالصيفي</span>`
+        : eff.deferrable
+          ? `<span class="badge badge-defer">قابلة للتأجيل</span>`
+          : '';
+    return `
+      <div class="plan-item-card plan-item-compact ${isLocked ? 'is-locked-item' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="${!isLocked}" data-drag-kind="bank" data-id="${eff.canonicalId}">
+        <div class="plan-item-main">
+          <h4 class="plan-item-title">${escapeHtml(eff.name)}</h4>
+          <div class="plan-item-subline">
+            <span class="course-code">${escapeHtml(eff.displayId)}</span>
+            <span class="subline-dot">·</span>
+            <span>${formatCreditsWord(eff.credits)}</span>
+            <span class="subline-dot">·</span>
+            <span class="diff-inline ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
+            ${singleBadge ? `<span class="bank-inline-badge">${singleBadge}</span>` : ''}
+          </div>
+          ${isLocked && elig.reasons[0] ? `<p class="plan-item-reason">🔒 ${escapeHtml(elig.reasons[0])}</p>` : ''}
+        </div>
+        <div class="plan-item-actions">
+          <button type="button" class="btn btn-xs btn-primary" data-action="add-bank-course" data-id="${eff.canonicalId}" ${elig.summerBlocked ? 'data-summer-block="1"' : ''} ${isLocked && !elig.summerBlocked ? 'title="تجاوز المتطلب غير متاح — راجع السبب"' : ''}>
+            ${isLocked ? (elig.summerBlocked ? 'محظورة' : 'مغلقة') : '+ إضافة'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildPlannerBankBodyHtml(bankAvailable, supportBankItems, bankDeferrable, bankLocked) {
+    const bankQ = UI.bankSearch.trim().toLowerCase();
+    const matchCourse = ({ eff }) => !bankQ || [eff.name, eff.displayId, eff.canonicalId, ...eff.otherIds].join(' ').toLowerCase().includes(bankQ);
+    const matchSup = (s) => !bankQ || `${s.meta.title} ${s.meta.code} ${formatSupportDisplayCode(s.meta.code)} ${s.meta.note}`.toLowerCase().includes(bankQ);
+    const sortCourses = (arr) => [...arr].sort((a, b) => b.remDown - a.remDown || getTermRank(a.eff.suggested) - getTermRank(b.eff.suggested));
+
+    if (UI.bankFilter === 'support') {
+      const shown = supportBankItems.filter(matchSup);
+      return shown.length === 0
+        ? `<div class="empty-state"><strong>لا توجد متطلبات أو مواد استدراكية متبقية.</strong>تمت جدولة أو إنجاز جميع الخانات المتاحة.</div>`
+        : `<div class="bank-group-list">${shown.map((s) => renderBankItemCard(s, true)).join('')}</div>`;
+    }
+
+    if (UI.bankFilter === 'available') {
+      const shown = sortCourses(bankAvailable.filter(matchCourse));
+      return shown.length === 0
+        ? `<div class="empty-state"><strong>لا توجد مواد متاحة مطابقة.</strong>جرّب تبديل الفلتر أو مسح البحث.</div>`
+        : `<div class="bank-group-list">${shown.map((r) => renderBankItemCard(r, false)).join('')}</div>`;
+    }
+
+    if (UI.bankFilter === 'deferrable') {
+      const shown = sortCourses(bankDeferrable.filter(matchCourse));
+      return shown.length === 0
+        ? `<div class="empty-state"><strong>لا توجد مواد قابلة للتأجيل مطابقة.</strong>جرّب تبديل الفلتر أو مسح البحث.</div>`
+        : `<div class="bank-group-list">${shown.map((r) => renderBankItemCard(r, false)).join('')}</div>`;
+    }
+
+    if (UI.bankFilter === 'locked') {
+      const shown = sortCourses(bankLocked.filter(matchCourse));
+      return shown.length === 0
+        ? `<div class="empty-state"><strong>لا توجد مواد مغلقة أو محظورة مطابقة.</strong></div>`
+        : `<div class="bank-group-list">${shown.map((r) => renderBankItemCard(r, false)).join('')}</div>`;
+    }
+
+    // Default grouped view: all addable groups open, locked section collapsed by default
+    const avail = sortCourses(bankAvailable.filter(matchCourse));
+    const sup = supportBankItems.filter(matchSup);
+    const def = sortCourses(bankDeferrable.filter(matchCourse));
+    const lock = sortCourses(bankLocked.filter(matchCourse));
+    const totalAddable = avail.length + sup.length + def.length;
+    const parts = [];
+
+    if (avail.length > 0) {
+      parts.push(`
+        <div class="bank-group">
+          <div class="bank-group-head"><span>مواد التخصص المتاحة</span><span class="badge badge-available">${avail.length}</span></div>
+          <div class="bank-group-list">${avail.map((r) => renderBankItemCard(r, false)).join('')}</div>
+        </div>
+      `);
+    }
+    if (sup.length > 0) {
+      parts.push(`
+        <div class="bank-group">
+          <div class="bank-group-head"><span>المتطلبات والاستدراكي</span><span class="badge badge-neutral">${sup.length}</span></div>
+          <div class="bank-group-list">${sup.map((s) => renderBankItemCard(s, true)).join('')}</div>
+        </div>
+      `);
+    }
+    if (def.length > 0) {
+      parts.push(`
+        <div class="bank-group">
+          <div class="bank-group-head"><span>مواد قابلة للتأجيل</span><span class="badge badge-defer">${def.length}</span></div>
+          <div class="bank-group-list">${def.map((r) => renderBankItemCard(r, false)).join('')}</div>
+        </div>
+      `);
+    }
+
+    if (totalAddable === 0 && !bankQ) {
+      parts.push(`<div class="empty-state"><strong>لا توجد مواد قابلة للإضافة حالياً.</strong></div>`);
+    } else if (totalAddable === 0 && lock.length === 0) {
+      parts.push(`<div class="empty-state"><strong>لا توجد نتائج مطابقة للبحث.</strong></div>`);
+    }
+
+    if (lock.length > 0) {
+      const lockedOpen = Boolean(bankQ) || UI.bankLockedOpen;
+      parts.push(`
+        <section class="bank-locked-accordion ${lockedOpen ? 'is-open' : ''}">
+          <button type="button" class="bank-locked-toggle" data-action="toggle-bank-locked" aria-expanded="${lockedOpen ? 'true' : 'false'}">
+            <span>مغلقة / محظورة (${lock.length})</span>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="bank-locked-body" ${lockedOpen ? '' : 'hidden'}>
+            <div class="bank-group-list">${lock.map((r) => renderBankItemCard(r, false)).join('')}</div>
+          </div>
+        </section>
+      `);
+    }
+
+    return parts.join('');
+  }
+
+  function getPlannerBankData() {
+    const stats = computeCreditStats();
+    const pStatus = getPlacementStatus();
+    const compSet = new Set(STATE.completedIds);
+    const progSet = new Set(STATE.inProgressIds);
+    const satisfied = new Set([...compSet, ...progSet]);
+    const scheduledIds = new Set(STATE.plannedItems.filter((x) => x.type === 'course').map((x) => x.id));
+    const plannedCounts = countPlannedByType(STATE.plannedItems);
+
+    const uniRemainingToAdd = Math.max(0, DATA.genericSlots.universityRequirement.count - STATE.uniCompleted - STATE.uniInProgress - plannedCounts.uni);
+    const elecRemainingToAdd = Math.max(0, DATA.genericSlots.majorElective.count - STATE.elecCompleted - STATE.elecInProgress - plannedCounts.elec);
+    const remCompAvail = (pStatus.computerNeedsSchedule && plannedCounts.rem_comp === 0) ? 1 : 0;
+    const remArAvail = Math.max(0, pStatus.arRemaining - plannedCounts.rem_ar);
+    const remEnAvail = Math.max(0, pStatus.engRemaining - plannedCounts.rem_en);
+
+    const supportBankItems = [];
+    if (remCompAvail > 0) supportBankItems.push({ type: 'rem_comp', remaining: remCompAvail, meta: getSupportMeta('rem_comp') });
+    if (remArAvail > 0) supportBankItems.push({ type: 'rem_ar', remaining: remArAvail, meta: getSupportMeta('rem_ar') });
+    if (remEnAvail > 0) supportBankItems.push({ type: 'rem_en', remaining: remEnAvail, meta: getSupportMeta('rem_en') });
+    if (uniRemainingToAdd > 0) supportBankItems.push({ type: 'uni', remaining: uniRemainingToAdd, meta: getSupportMeta('uni') });
+    if (elecRemainingToAdd > 0) supportBankItems.push({ type: 'elec', remaining: elecRemainingToAdd, meta: getSupportMeta('elec') });
+
+    const allRemaining = DATA.courses
+      .map((c) => {
+        const eff = getEffectiveCourse(c.id);
+        const elig = checkCourseEligibility(c.id, {
+          planId: STATE.planId,
+          completedSet: compSet,
+          inProgressSet: progSet,
+          projectedCredits: stats.totalProjected,
+          computerCleared: pStatus.computerCleared,
+          termType: STATE.targetTerm,
+          scheduledSet: scheduledIds,
+          allowCoreqWithEligible: true
+        });
+        const remDown = getRemainingDownstreamCount(c.id, satisfied);
+        return { eff, elig, remDown };
+      })
+      .filter(({ eff }) => !satisfied.has(eff.canonicalId) && !scheduledIds.has(eff.canonicalId));
+
+    const bankAvailable = allRemaining.filter((r) => r.elig.status === 'available' && !r.eff.deferrable);
+    const bankDeferrable = allRemaining.filter((r) => r.elig.status === 'available' && r.eff.deferrable);
+    const bankLocked = allRemaining.filter((r) => r.elig.status === 'locked');
+
+    return {
+      bankAvailable,
+      supportBankItems,
+      bankDeferrable,
+      bankLocked,
+      uniRemainingToAdd,
+      elecRemainingToAdd,
+      remCompAvail,
+      remArAvail,
+      remEnAvail,
+      satisfied
+    };
+  }
+
   function renderPlannerTab() {
     const container = document.getElementById('panel-planner');
     // Auto-generate if empty OR if only generic/support slots remain while eligible major courses exist (when not customized)
@@ -2381,21 +2595,15 @@
     }
 
     const evalRes = evaluateScheduleAlerts();
-    const stats = computeCreditStats();
-    const pStatus = getPlacementStatus();
-    const compSet = new Set(STATE.completedIds);
-    const progSet = new Set(STATE.inProgressIds);
-    const satisfied = new Set([...compSet, ...progSet]);
-    const scheduledIds = new Set(STATE.plannedItems.filter((x) => x.type === 'course').map((x) => x.id));
+    const {
+      bankAvailable,
+      supportBankItems,
+      bankDeferrable,
+      bankLocked,
+      satisfied
+    } = getPlannerBankData();
 
-    const plannedCounts = countPlannedByType(STATE.plannedItems);
-    const uniRemainingToAdd = Math.max(0, DATA.genericSlots.universityRequirement.count - STATE.uniCompleted - STATE.uniInProgress - plannedCounts.uni);
-    const elecRemainingToAdd = Math.max(0, DATA.genericSlots.majorElective.count - STATE.elecCompleted - STATE.elecInProgress - plannedCounts.elec);
-    const remCompAvail = (pStatus.computerNeedsSchedule && plannedCounts.rem_comp === 0) ? 1 : 0;
-    const remArAvail = Math.max(0, pStatus.arRemaining - plannedCounts.rem_ar);
-    const remEnAvail = Math.max(0, pStatus.engRemaining - plannedCounts.rem_en);
-
-    // Alerts HTML
+    // Alerts HTML (all original alerts preserved verbatim)
     const alertsHtml = evalRes.alerts.map((a) => `
       <div class="alert-item alert-${a.level}">
         <span class="alert-icon" aria-hidden="true">${a.icon}</span>
@@ -2403,24 +2611,30 @@
       </div>
     `).join('');
 
-    // Scheduled items HTML
+    // Simplified Scheduled Course Cards
     const scheduledHtml = STATE.plannedItems.length === 0
-      ? `<div class="empty-state"><strong>الجدول فارغ حالياً.</strong>اضغط «إعادة التوليد التلقائي» أو اسحب مواد من البنك المقابل.</div>`
+      ? `<div class="empty-state"><strong>الجدول فارغ حالياً.</strong>اضغط «+ إضافة مادة» أو افتح «أدوات الجدول» لإعادة التوليد التلقائي.</div>`
       : STATE.plannedItems.map((it) => {
         if (it.type !== 'course') {
           const sm = getSupportMeta(it.type);
           if (!sm) return '';
           const isRem = !sm.countsToward165;
+          const displayCode = formatSupportDisplayCode(sm.code);
+          const singleBadge = isRem ? `<span class="badge badge-defer">خارج 165</span>` : '';
           return `
-            <div class="plan-item-card ${isRem ? 'is-remedial-item' : 'is-generic'}" draggable="true" data-drag-kind="planned" data-uid="${escapeHtml(it.uid)}">
+            <div class="plan-item-card plan-item-compact ${isRem ? 'is-remedial-item' : 'is-generic'}" draggable="true" data-drag-kind="planned" data-uid="${escapeHtml(it.uid)}">
               <div class="plan-item-main">
-                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                  <span class="course-code">${escapeHtml(sm.code)}</span>
-                  <span class="badge ${isRem ? 'badge-defer' : 'badge-available'}">${isRem ? 'استدراكي · خارج 165' : '3 ساعات معتمدة'}</span>
-                  <span class="diff-badge easy">صعوبة <span class="ltr-num">${sm.difficulty}/5</span></span>
+                <div class="plan-item-title-row">
+                  <h4 class="plan-item-title">${escapeHtml(sm.title)}</h4>
+                  ${singleBadge}
                 </div>
-                <h4 class="plan-item-title">${escapeHtml(sm.title)}</h4>
-                <p class="plan-item-reason">${escapeHtml(it.reason || sm.note)}</p>
+                <div class="plan-item-subline">
+                  <span class="course-code">${escapeHtml(displayCode)}</span>
+                  <span class="subline-dot">·</span>
+                  <span>${isRem ? '3 استدراكي' : '3 ساعات'}</span>
+                  <span class="subline-dot">·</span>
+                  <span class="diff-inline easy">صعوبة <span class="ltr-num">${sm.difficulty}/5</span></span>
+                </div>
               </div>
               <div class="plan-item-actions">
                 <button type="button" class="btn btn-xs btn-danger-outline" data-action="remove-plan-item" data-uid="${escapeHtml(it.uid)}" aria-label="إزالة ${escapeHtml(sm.title)}">× إزالة</button>
@@ -2434,19 +2648,28 @@
         const remDown = getRemainingDownstreamCount(eff.canonicalId, satisfied);
         const isHard = eff.difficulty >= DATA.recommendationRules.hardThreshold;
         const isBN = remDown >= 4;
+        // At most ONE badge when needed (no duplicate reason line)
+        const singleBadge = isBN
+          ? `<span class="badge badge-bottleneck">يفتح ${remDown} مواد</span>`
+          : eff.regularSemOnly
+            ? `<span class="badge badge-danger">فصل عادي فقط</span>`
+            : eff.deferrable
+              ? `<span class="badge badge-defer">قابلة للتأجيل</span>`
+              : '';
         return `
-          <div class="plan-item-card ${isHard ? 'is-hard' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="true" data-drag-kind="planned" data-uid="${escapeHtml(it.uid)}" data-id="${escapeHtml(eff.canonicalId)}">
+          <div class="plan-item-card plan-item-compact ${isHard ? 'is-hard' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="true" data-drag-kind="planned" data-uid="${escapeHtml(it.uid)}" data-id="${escapeHtml(eff.canonicalId)}">
             <div class="plan-item-main">
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                <span class="course-code">${escapeHtml(eff.displayId)}</span>
-                <span class="badge badge-neutral">${formatCreditsWord(eff.credits)}</span>
-                <span class="diff-badge ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
-                ${isBN ? `<span class="badge badge-bottleneck">عنق زجاجة · يفتح ${remDown}</span>` : ''}
-                ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
-                ${eff.regularSemOnly ? `<span class="badge badge-danger">فصل عادي فقط</span>` : ''}
+              <div class="plan-item-title-row">
+                <h4 class="plan-item-title">${escapeHtml(eff.name)}</h4>
+                ${singleBadge}
               </div>
-              <h4 class="plan-item-title">${escapeHtml(eff.name)}</h4>
-              ${it.reason ? `<p class="plan-item-reason">${escapeHtml(it.reason)}</p>` : ''}
+              <div class="plan-item-subline">
+                <span class="course-code">${escapeHtml(eff.displayId)}</span>
+                <span class="subline-dot">·</span>
+                <span>${formatCreditsWord(eff.credits)}</span>
+                <span class="subline-dot">·</span>
+                <span class="diff-inline ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
+              </div>
             </div>
             <div class="plan-item-actions">
               <button type="button" class="btn btn-xs btn-ghost" data-action="inspect-course" data-id="${escapeHtml(eff.canonicalId)}" title="تفاصيل المادة">تفاصيل</button>
@@ -2456,102 +2679,29 @@
         `;
       }).join('');
 
-    // Build support bank items (university reqs, major electives, remedial courses)
-    const supportBankItems = [];
-    if (remCompAvail > 0) supportBankItems.push({ type: 'rem_comp', remaining: remCompAvail, meta: getSupportMeta('rem_comp') });
-    if (remArAvail > 0) supportBankItems.push({ type: 'rem_ar', remaining: remArAvail, meta: getSupportMeta('rem_ar') });
-    if (remEnAvail > 0) supportBankItems.push({ type: 'rem_en', remaining: remEnAvail, meta: getSupportMeta('rem_en') });
-    if (uniRemainingToAdd > 0) supportBankItems.push({ type: 'uni', remaining: uniRemainingToAdd, meta: getSupportMeta('uni') });
-    if (elecRemainingToAdd > 0) supportBankItems.push({ type: 'elec', remaining: elecRemainingToAdd, meta: getSupportMeta('elec') });
-
-    // Build bank list
-    const bankQ = UI.bankSearch.trim().toLowerCase();
-    const allRemaining = DATA.courses
-      .map((c) => {
-        const eff = getEffectiveCourse(c.id);
-        const elig = checkCourseEligibility(c.id, {
-          planId: STATE.planId,
-          completedSet: compSet,
-          inProgressSet: progSet,
-          projectedCredits: stats.totalProjected,
-          computerCleared: pStatus.computerCleared,
-          termType: STATE.targetTerm,
-          scheduledSet: scheduledIds,
-          allowCoreqWithEligible: true
-        });
-        const remDown = getRemainingDownstreamCount(c.id, satisfied);
-        return { eff, elig, remDown };
-      })
-      .filter(({ eff }) => !satisfied.has(eff.canonicalId) && !scheduledIds.has(eff.canonicalId));
-
-    const bankAvailable = allRemaining.filter((r) => r.elig.status === 'available' && !r.eff.deferrable);
-    const bankDeferrable = allRemaining.filter((r) => r.elig.status === 'available' && r.eff.deferrable);
-    const bankLocked = allRemaining.filter((r) => r.elig.status === 'locked');
-
-    let bankHtml = '';
-    if (UI.bankFilter === 'support') {
-      const shownSup = bankQ
-        ? supportBankItems.filter((s) => `${s.meta.title} ${s.meta.code} ${s.meta.note}`.toLowerCase().includes(bankQ))
-        : supportBankItems;
-      bankHtml = shownSup.length === 0
-        ? `<div class="empty-state"><strong>لا توجد متطلبات أو مواد استدراكية متبقية.</strong>تمت جدولة أو إنجاز جميع الخانات المتاحة.</div>`
-        : shownSup.map((s) => {
-          const isRem = !s.meta.countsToward165;
-          return `
-            <div class="plan-item-card ${isRem ? 'is-remedial-item' : 'is-generic'}" draggable="true" data-drag-kind="bank-support" data-support-type="${s.type}">
-              <div class="plan-item-main">
-                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-                  <span class="course-code">${escapeHtml(s.meta.code)}</span>
-                  <span class="badge ${isRem ? 'badge-defer' : 'badge-available'}">${isRem ? 'خارج 165' : '3 ساعات'}</span>
-                  <span class="badge badge-neutral">متبقي: ${s.remaining}</span>
-                </div>
-                <h4 class="plan-item-title">${escapeHtml(s.meta.title)}</h4>
-                <p class="plan-item-reason">${escapeHtml(s.meta.note)}</p>
-              </div>
-              <div class="plan-item-actions">
-                <button type="button" class="btn btn-xs btn-primary" data-action="add-generic-slot" data-kind="${s.type}">+ إضافة</button>
-              </div>
-            </div>
-          `;
-        }).join('');
+    // Single balance verdict color & label
+    const hasDangerAlert = evalRes.alerts.some((a) => a.level === 'danger');
+    const hasWarnAlert = evalRes.alerts.some((a) => a.level === 'warn');
+    let verdictCls = 'verdict-neutral';
+    let verdictText = 'قيد البناء';
+    if (STATE.plannedItems.length === 0) {
+      verdictCls = 'verdict-neutral';
+      verdictText = 'فارغ';
+    } else if (hasDangerAlert || evalRes.hardCount > evalRes.target.maxHard || evalRes.totalLoad > evalRes.target.max) {
+      verdictCls = 'verdict-danger';
+      verdictText = 'يحتاج تعديلاً';
+    } else if (hasWarnAlert || evalRes.avgDiff >= 3.6) {
+      verdictCls = 'verdict-warn';
+      verdictText = 'تنبيه توازن';
+    } else if (evalRes.totalLoad >= evalRes.target.min) {
+      verdictCls = 'verdict-good';
+      verdictText = 'متوازن';
     } else {
-      let bankShown = UI.bankFilter === 'deferrable' ? bankDeferrable : UI.bankFilter === 'locked' ? bankLocked : bankAvailable;
-      if (bankQ) {
-        bankShown = bankShown.filter(({ eff }) =>
-          [eff.name, eff.displayId, eff.canonicalId, ...eff.otherIds].join(' ').toLowerCase().includes(bankQ)
-        );
-      }
-      bankShown.sort((a, b) => b.remDown - a.remDown || getTermRank(a.eff.suggested) - getTermRank(b.eff.suggested));
-
-      bankHtml = bankShown.length === 0
-        ? `<div class="empty-state"><strong>لا توجد مواد ضمن هذا التصنيف.</strong>جرّب تبديل الفلتر أعلاه.</div>`
-        : bankShown.map(({ eff, elig, remDown }) => {
-          const diff = getDifficultyInfo(eff.difficulty);
-          const isLocked = elig.status === 'locked';
-          const isBN = remDown >= 4;
-          return `
-            <div class="plan-item-card ${isLocked ? 'is-locked-item' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="${!isLocked}" data-drag-kind="bank" data-id="${eff.canonicalId}">
-              <div class="plan-item-main">
-                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-                  <span class="course-code">${escapeHtml(eff.displayId)}</span>
-                  <span class="badge badge-neutral">${formatCreditsWord(eff.credits)}</span>
-                  <span class="diff-badge ${diff.cls}"><span class="ltr-num">${eff.difficulty}/5</span></span>
-                  ${isBN ? `<span class="badge badge-bottleneck">يفتح ${remDown}</span>` : ''}
-                  ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
-                  ${elig.summerBlocked ? `<span class="badge badge-danger">ممنوعة بالصيفي</span>` : ''}
-                </div>
-                <h4 class="plan-item-title">${escapeHtml(eff.name)}</h4>
-                <p class="plan-item-reason">${isLocked ? `🔒 ${escapeHtml(elig.reasons[0] || 'مغلقة')}` : (remDown > 0 ? formatCoursesWord(remDown) : `خطة: ${TERM_LABELS[eff.suggested] || ''}`)}</p>
-              </div>
-              <div class="plan-item-actions">
-                <button type="button" class="btn btn-xs btn-primary" data-action="add-bank-course" data-id="${eff.canonicalId}" ${elig.summerBlocked ? 'data-summer-block="1"' : ''} ${isLocked && !elig.summerBlocked ? 'title="تجاوز المتطلب غير متاح — راجع السبب"' : ''}>
-                  ${isLocked ? (elig.summerBlocked ? 'محظورة' : 'مغلقة') : '+ إضافة'}
-                </button>
-              </div>
-            </div>
-          `;
-        }).join('');
+      verdictCls = 'verdict-neutral';
+      verdictText = 'دون المستهدف';
     }
+
+    const bankBodyHtml = buildPlannerBankBodyHtml(bankAvailable, supportBankItems, bankDeferrable, bankLocked);
 
     // Multi-semester roadmap
     let roadmapHtml = '';
@@ -2586,93 +2736,98 @@
       `;
     }
 
-    const creditCardCls = evalRes.totalLoad > evalRes.target.max ? 'kpi-warn' : (evalRes.totalLoad >= evalRes.target.min ? 'kpi-good' : '');
-    const hardCardCls = evalRes.hardCount > evalRes.target.maxHard ? 'kpi-warn' : 'kpi-good';
+    const totalAddableCount = bankAvailable.length + supportBankItems.length + bankDeferrable.length;
 
     container.innerHTML = `
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">الجدول المقترح والتعديل التفاعلي</h2>
-          <p class="section-sub">يدمج المحرك مواد التخصص مع متطلبات الجامعة واختياري التخصص والاستدراكي بتوازن ذكي، مع إمكانية التعديل اليدوي الكامل.</p>
-        </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-secondary" data-action="fill-remaining-plan">+ إكمال المتبقي تلقائياً</button>
-          <button type="button" class="btn btn-secondary" data-action="regenerate-plan">↻ إعادة التوليد التلقائي</button>
-          <button type="button" class="btn btn-primary" data-action="commit-plan-in-progress" ${STATE.plannedItems.length === 0 ? 'disabled' : ''}>اعتماد كمسجّل حالياً</button>
-        </div>
-      </div>
-
-      <div class="planner-controls">
+      <!-- 1. Term Switcher (scrolls naturally, NOT sticky) -->
+      <div class="planner-top-row">
         <div class="planner-term-tabs" role="group" aria-label="نوع الفصل للتخطيط">
           <button type="button" class="term-pill ${STATE.targetTerm === 'regular_1' ? 'active' : ''}" data-action="planner-set-term" data-term="regular_1">فصل أول (عادي)</button>
           <button type="button" class="term-pill ${STATE.targetTerm === 'regular_2' ? 'active' : ''}" data-action="planner-set-term" data-term="regular_2">فصل ثانٍ (عادي)</button>
           <button type="button" class="term-pill ${STATE.targetTerm === 'summer' ? 'active' : ''}" data-action="planner-set-term" data-term="summer">فصل صيفي</button>
         </div>
-        <span class="badge badge-neutral">النطاق المستهدف: <strong class="ltr-num">${evalRes.target.min}–${evalRes.target.max}</strong> ساعة · حد الصعوبة <span class="ltr-num">4–5</span>: <strong>${evalRes.target.maxHard}</strong></span>
-      </div>
 
-      <!-- KPI Health Strip -->
-      <div class="kpi-grid">
-        <div class="kpi-card ${creditCardCls}">
-          <div class="kpi-label">إجمالي ساعات الجدول</div>
-          <div class="kpi-value"><span class="ltr-num">${evalRes.totalCredits}</span>${evalRes.remedialCredits > 0 ? ` <small style="font-size:0.55em; font-weight:700; color:var(--text-muted);">+${evalRes.remedialCredits} استدراكي</small>` : ''}</div>
-          <div class="kpi-sub">المستهدف: <span class="ltr-num">${evalRes.target.min}–${evalRes.target.max}</span> ساعة${evalRes.remedialCredits > 0 ? ` (العبء الكلي ${evalRes.totalLoad})` : ''}</div>
-        </div>
-        <div class="kpi-card ${hardCardCls}">
-          <div class="kpi-label">المواد الصعبة (4–5)</div>
-          <div class="kpi-value"><span class="ltr-num">${evalRes.hardCount} / ${evalRes.target.maxHard}</span></div>
-          <div class="kpi-sub">${evalRes.hardCount > evalRes.target.maxHard ? '⚠️ تجاوز الحد الآمن' : '✅ ضمن الحد المتوازن'}</div>
-        </div>
-        <div class="kpi-card ${evalRes.avgDiff >= 3.6 ? 'kpi-amber' : ''}">
-          <div class="kpi-label">معدل صعوبة الجدول</div>
-          <div class="kpi-value"><span class="ltr-num">${evalRes.avgDiff} / 5</span></div>
-          <div class="kpi-sub">متوسط مرجّح بالساعات</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">المواد التي سيفتحها</div>
-          <div class="kpi-value"><span class="ltr-num">${evalRes.unlockedCount}</span></div>
-          <div class="kpi-sub">مساندة/استدراكي: ${evalRes.supportCount}</div>
+        <!-- 6. Tools dropdown / collapsible section -->
+        <div class="planner-tools-wrap">
+          <button type="button" class="btn btn-sm btn-secondary planner-tools-btn" data-action="toggle-planner-tools" aria-expanded="${UI.toolsOpen ? 'true' : 'false'}">
+            أدوات الجدول
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="planner-tools-menu" ${UI.toolsOpen ? '' : 'hidden'}>
+            <button type="button" class="planner-tool-item" data-action="fill-remaining-plan">
+              <strong>+ إكمال المتبقي تلقائياً</strong>
+              <span>يضيف مواد مقترحة لملء الساعات المتبقية مع الاحتفاظ بموادك الحالية وتعديلاتك اليدوية.</span>
+            </button>
+            <button type="button" class="planner-tool-item" data-action="regenerate-plan">
+              <strong>↻ إعادة التوليد التلقائي</strong>
+              <span>يعيد بناء الجدول كاملاً من الصفر حسب أولويات الخطة، مما يستبدل أي تعديلات يدوية.</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      <!-- Live Smart Alerts -->
-      <div class="alerts-stack" aria-live="polite">${alertsHtml}</div>
+      <!-- 2. Single Compact Sticky Summary Bar -->
+      <div class="planner-sticky-summary ${verdictCls}">
+        <div class="summary-bar-main">
+          <div class="summary-metrics">
+            <div class="summary-metric">
+              <span class="summary-metric-label">الساعات</span>
+              <strong class="summary-metric-val ltr-num">${evalRes.totalCredits}${evalRes.remedialCredits > 0 ? `+${evalRes.remedialCredits}` : ''}<small>/${evalRes.target.min}–${evalRes.target.max}</small></strong>
+            </div>
+            <span class="summary-sep" aria-hidden="true"></span>
+            <div class="summary-metric">
+              <span class="summary-metric-label">الصعوبة</span>
+              <strong class="summary-metric-val ltr-num">${evalRes.avgDiff}<small>/5</small></strong>
+            </div>
+            <span class="summary-sep" aria-hidden="true"></span>
+            <div class="summary-metric">
+              <span class="summary-metric-label">صعبة (4–5)</span>
+              <strong class="summary-metric-val ltr-num">${evalRes.hardCount}<small>/${evalRes.target.maxHard}</small></strong>
+            </div>
+          </div>
 
-      <!-- Editable Two-Column Board -->
-      <div class="planner-board">
-        <div class="card">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+          <div class="summary-bar-end">
+            <span class="summary-verdict-pill ${verdictCls}">${verdictText}</span>
+            <button type="button" class="summary-details-toggle" data-action="toggle-summary-details" aria-expanded="${UI.summaryDetailsOpen ? 'true' : 'false'}" aria-label="تفاصيل إضافية عن الجدول">
+              <span>تفاصيل</span>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="summary-details-panel" ${UI.summaryDetailsOpen ? '' : 'hidden'}>
+          <div class="summary-detail-item">
+            <strong>المواد التي سيفتحها: <span class="ltr-num">${evalRes.unlockedCount}</span></strong>
+            <span>عدد المواد اللاحقة في الخطة التي تعتمد (بشكل مباشر أو غير مباشر) على إنهاء المواد الموجودة في هذا الجدول.</span>
+          </div>
+          <div class="summary-detail-item-inline">
+            <span>مساندة/استدراكي: <strong class="ltr-num">${evalRes.supportCount}</strong></span>
+            <span>النطاق المستهدف: <strong class="ltr-num">${evalRes.target.min}–${evalRes.target.max}</strong> ساعة</span>
+            <span>حد الصعوبة 4–5: <strong class="ltr-num">${evalRes.target.maxHard}</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. Alerts directly below sticky summary -->
+      ${alertsHtml ? `<div class="alerts-stack" aria-live="polite">${alertsHtml}</div>` : ''}
+
+      <!-- 4. Main Full-Width Schedule Card -->
+      <div class="card planner-main-card">
+        <div class="planner-card-head">
+          <div class="planner-card-head-title">
             <h3 class="card-title" style="margin:0;">📅 جدولك المقترح — ${getTermDisplayLabel(STATE.targetTerm)}</h3>
             <span class="badge badge-available">${STATE.plannedItems.length} مواد/خانات</span>
           </div>
-          <div class="drop-zone" id="dropzone-planned" data-dropzone="planned">
-            ${scheduledHtml}
-          </div>
-          <div class="generic-add-row">
-            <button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="uni" ${uniRemainingToAdd <= 0 ? 'disabled' : ''}>
-              + متطلب جامعة <span class="badge badge-neutral">${uniRemainingToAdd} متبقية</span>
-            </button>
-            <button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="elec" ${elecRemainingToAdd <= 0 ? 'disabled' : ''}>
-              + اختياري تخصص <span class="badge badge-neutral">${elecRemainingToAdd} متبقية</span>
-            </button>
-            ${remCompAvail > 0 ? `<button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="rem_comp">+ أساسيات الحاسوب (1932099)</button>` : ''}
-            ${remArAvail > 0 ? `<button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="rem_ar">+ عربي استدراكي <span class="badge badge-neutral">${remArAvail}</span></button>` : ''}
-            ${remEnAvail > 0 ? `<button type="button" class="btn btn-sm btn-secondary" data-action="add-generic-slot" data-kind="rem_en">+ إنجليزي استدراكي <span class="badge badge-neutral">${remEnAvail}</span></button>` : ''}
-          </div>
+          <button type="button" class="btn btn-sm btn-primary" data-action="open-bank-drawer">+ إضافة مادة <span class="bank-btn-count ltr-num">(${totalAddableCount})</span></button>
         </div>
 
-        <div class="card">
-          <h3 class="card-title">🗂️ بنك المواد لإضافتها أو السحب منها</h3>
-          <div class="bank-filter-tabs">
-            <button type="button" class="mini-tab ${UI.bankFilter === 'available' ? 'active' : ''}" data-action="set-bank-filter" data-filter="available">متاحة (${bankAvailable.length})</button>
-            <button type="button" class="mini-tab ${UI.bankFilter === 'support' ? 'active' : ''}" data-action="set-bank-filter" data-filter="support">المتطلبات والاستدراكي (${supportBankItems.length})</button>
-            <button type="button" class="mini-tab ${UI.bankFilter === 'deferrable' ? 'active' : ''}" data-action="set-bank-filter" data-filter="deferrable">قابلة للتأجيل (${bankDeferrable.length})</button>
-            <button type="button" class="mini-tab ${UI.bankFilter === 'locked' ? 'active' : ''}" data-action="set-bank-filter" data-filter="locked">مغلقة / محظورة (${bankLocked.length})</button>
-          </div>
-          <input type="search" id="bank-search" class="form-input" placeholder="ابحث داخل بنك المواد..." value="${escapeHtml(UI.bankSearch)}" style="margin-bottom:10px; min-height:38px;" />
-          <div class="drop-zone" id="dropzone-bank" data-dropzone="bank">
-            ${bankHtml}
-          </div>
+        <div class="drop-zone planner-drop-zone" id="dropzone-planned" data-dropzone="planned">
+          ${scheduledHtml}
+        </div>
+
+        <!-- 6. Neutral Commit Button at bottom of schedule -->
+        <div class="planner-commit-bar">
+          <button type="button" class="btn btn-secondary btn-commit-neutral" data-action="commit-plan-in-progress" ${STATE.plannedItems.length === 0 ? 'disabled' : ''}>اعتماد كمسجّل حالياً</button>
         </div>
       </div>
 
@@ -2689,8 +2844,36 @@
         </div>
         ${roadmapHtml}
       </div>
+
+      <!-- 5. Course Bank Drawer / Modal -->
+      <div class="bank-drawer-backdrop ${UI.bankOpen ? 'is-open' : ''}" id="bank-drawer-backdrop" ${UI.bankOpen ? '' : 'hidden'} data-action="close-bank-drawer"></div>
+      <aside class="bank-drawer ${UI.bankOpen ? 'is-open' : ''}" id="bank-drawer" role="dialog" aria-modal="true" aria-label="بنك المواد" ${UI.bankOpen ? '' : 'hidden'}>
+        <div class="bank-drawer-header">
+          <div>
+            <h3 class="bank-drawer-title">إضافة مادة من البنك</h3>
+            <p class="muted-text" style="font-size:0.78rem; margin:2px 0 0;">المواد القابلة للإضافة مجمّعة أولاً، والمغلقة مطوية بالأسفل.</p>
+          </div>
+          <button type="button" class="bank-drawer-close" data-action="close-bank-drawer" aria-label="إغلاق بنك المواد">×</button>
+        </div>
+
+        <div class="bank-drawer-controls">
+          <div class="bank-filter-tabs">
+            <button type="button" class="mini-tab ${UI.bankFilter === 'all_addable' ? 'active' : ''}" data-action="set-bank-filter" data-filter="all_addable">الكل</button>
+            <button type="button" class="mini-tab ${UI.bankFilter === 'available' ? 'active' : ''}" data-action="set-bank-filter" data-filter="available">متاحة (${bankAvailable.length})</button>
+            <button type="button" class="mini-tab ${UI.bankFilter === 'support' ? 'active' : ''}" data-action="set-bank-filter" data-filter="support">المتطلبات والاستدراكي (${supportBankItems.length})</button>
+            <button type="button" class="mini-tab ${UI.bankFilter === 'deferrable' ? 'active' : ''}" data-action="set-bank-filter" data-filter="deferrable">قابلة للتأجيل (${bankDeferrable.length})</button>
+            <button type="button" class="mini-tab ${UI.bankFilter === 'locked' ? 'active' : ''}" data-action="set-bank-filter" data-filter="locked">مغلقة / محظورة (${bankLocked.length})</button>
+          </div>
+          <input type="search" id="bank-search" class="form-input" placeholder="ابحث باسم المادة أو الرقم أو altId..." value="${escapeHtml(UI.bankSearch)}" autocomplete="off" />
+        </div>
+
+        <div class="bank-drawer-body drop-zone" id="dropzone-bank" data-dropzone="bank">
+          ${bankBodyHtml}
+        </div>
+      </aside>
     `;
 
+    updateStickyHeaderOffset();
     bindDragAndDrop();
   }
 
@@ -3729,33 +3912,69 @@
         document.getElementById('confirm-dialog-message').textContent = 'هل تريد مسح جميع المواد المنجزة والمسجلة حالياً؟';
         document.getElementById('confirm-dialog')?.showModal();
       } else if (action === 'regenerate-plan') {
+        UI.toolsOpen = false;
         applyAutoRecommendation(false);
         renderPlannerTab();
       } else if (action === 'fill-remaining-plan') {
+        UI.toolsOpen = false;
         fillRemainingAutomatically();
+      } else if (action === 'toggle-planner-tools') {
+        UI.toolsOpen = !UI.toolsOpen;
+        const menu = el.nextElementSibling;
+        if (menu) menu.hidden = !UI.toolsOpen;
+        el.setAttribute('aria-expanded', UI.toolsOpen ? 'true' : 'false');
+      } else if (action === 'toggle-summary-details') {
+        UI.summaryDetailsOpen = !UI.summaryDetailsOpen;
+        const panel = el.closest('.planner-sticky-summary')?.querySelector('.summary-details-panel');
+        if (panel) panel.hidden = !UI.summaryDetailsOpen;
+        el.setAttribute('aria-expanded', UI.summaryDetailsOpen ? 'true' : 'false');
+      } else if (action === 'open-bank-drawer') {
+        UI.bankOpen = true;
+        UI.toolsOpen = false;
+        renderPlannerTab();
+      } else if (action === 'close-bank-drawer') {
+        UI.bankOpen = false;
+        document.getElementById('bank-drawer')?.classList.remove('is-open');
+        document.getElementById('bank-drawer')?.setAttribute('hidden', '');
+        document.getElementById('bank-drawer-backdrop')?.classList.remove('is-open');
+        document.getElementById('bank-drawer-backdrop')?.setAttribute('hidden', '');
+      } else if (action === 'toggle-bank-locked') {
+        UI.bankLockedOpen = !UI.bankLockedOpen;
+        const acc = el.closest('.bank-locked-accordion');
+        const body = acc?.querySelector('.bank-locked-body');
+        if (acc) acc.classList.toggle('is-open', UI.bankLockedOpen);
+        if (body) body.hidden = !UI.bankLockedOpen;
+        el.setAttribute('aria-expanded', UI.bankLockedOpen ? 'true' : 'false');
       } else if (action === 'commit-plan-in-progress') {
-        const pStatus = getPlacementStatus();
-        for (const it of STATE.plannedItems) {
-          if (it.type === 'course' && !STATE.completedIds.includes(it.id) && !STATE.inProgressIds.includes(it.id)) {
-            STATE.inProgressIds.push(it.id);
-          } else if (it.type === 'uni' && STATE.uniCompleted + STATE.uniInProgress < 9) {
-            STATE.uniInProgress++;
-          } else if (it.type === 'elec' && STATE.elecCompleted + STATE.elecInProgress < 6) {
-            STATE.elecInProgress++;
-          } else if (it.type === 'rem_comp' && pStatus.needsComputerRemedial && STATE.remedialDone.computer === 'none') {
-            STATE.remedialDone.computer = 'in_progress';
-          } else if (it.type === 'rem_ar' && pStatus.arDone + pStatus.arInProg < pStatus.arTotal) {
-            STATE.remedialDone.arabicInProgress = (STATE.remedialDone.arabicInProgress || 0) + 1;
-          } else if (it.type === 'rem_en' && pStatus.engDone + pStatus.engInProg < pStatus.engTotal) {
-            STATE.remedialDone.englishInProgress = (STATE.remedialDone.englishInProgress || 0) + 1;
+        if (STATE.plannedItems.length === 0) return;
+        const count = STATE.plannedItems.length;
+        UI.pendingConfirm = () => {
+          const pStatus = getPlacementStatus();
+          for (const it of STATE.plannedItems) {
+            if (it.type === 'course' && !STATE.completedIds.includes(it.id) && !STATE.inProgressIds.includes(it.id)) {
+              STATE.inProgressIds.push(it.id);
+            } else if (it.type === 'uni' && STATE.uniCompleted + STATE.uniInProgress < 9) {
+              STATE.uniInProgress++;
+            } else if (it.type === 'elec' && STATE.elecCompleted + STATE.elecInProgress < 6) {
+              STATE.elecInProgress++;
+            } else if (it.type === 'rem_comp' && pStatus.needsComputerRemedial && STATE.remedialDone.computer === 'none') {
+              STATE.remedialDone.computer = 'in_progress';
+            } else if (it.type === 'rem_ar' && pStatus.arDone + pStatus.arInProg < pStatus.arTotal) {
+              STATE.remedialDone.arabicInProgress = (STATE.remedialDone.arabicInProgress || 0) + 1;
+            } else if (it.type === 'rem_en' && pStatus.engDone + pStatus.engInProg < pStatus.engTotal) {
+              STATE.remedialDone.englishInProgress = (STATE.remedialDone.englishInProgress || 0) + 1;
+            }
           }
-        }
-        STATE.plannedItems = [];
-        STATE.recommendedBaselineIds = [];
-        STATE.hasCustomizedSchedule = false;
-        saveState();
-        showToast('تم اعتماد الجدول كـ «مسجّل حالياً»! يمكنك مراجعته في تبويب موادي.', 'success');
-        switchTab('courses');
+          STATE.plannedItems = [];
+          STATE.recommendedBaselineIds = [];
+          STATE.hasCustomizedSchedule = false;
+          saveState();
+          showToast('تم اعتماد الجدول كـ «مسجّل حالياً»! يمكنك مراجعته في تبويب موادي.', 'success');
+          switchTab('courses');
+        };
+        document.getElementById('confirm-dialog-message').textContent =
+          `سيتم نقل ${count} مواد/خانات من الجدول المقترح إلى حالة «مسجّل حالياً» في تبويب «موادي» وتفريغ الجدول المقترح. يمكنك التراجع لاحقاً من تبويب «موادي» بإلغاء تحديدها أو الضغط على «إلغاء المسجّل حالياً».`;
+        document.getElementById('confirm-dialog')?.showModal();
       } else if (action === 'remove-plan-item') {
         removeItemFromSchedule(el.dataset.uid);
       } else if (action === 'add-bank-course') {
@@ -3894,10 +4113,17 @@
         }
       } else if (t.id === 'bank-search') {
         UI.bankSearch = t.value;
-        const pos = t.selectionStart;
-        renderPlannerTab();
-        const next = document.getElementById('bank-search');
-        if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+        const body = document.getElementById('dropzone-bank');
+        if (body) {
+          const data = getPlannerBankData();
+          body.innerHTML = buildPlannerBankBodyHtml(data.bankAvailable, data.supportBankItems, data.bankDeferrable, data.bankLocked);
+          bindDragAndDrop();
+        } else {
+          const pos = t.selectionStart;
+          renderPlannerTab();
+          const next = document.getElementById('bank-search');
+          if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+        }
       } else if (t.id === 'tree-search') {
         UI.treeSearch = t.value;
         const pos = t.selectionStart;
@@ -3908,13 +4134,34 @@
       }
     });
 
-    // Keyboard accessibility for accordions and expandable course rows
+    // Keyboard accessibility for accordions, expandable course rows & bank drawer Escape
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && UI.bankOpen) {
+        UI.bankOpen = false;
+        document.getElementById('bank-drawer')?.classList.remove('is-open');
+        document.getElementById('bank-drawer')?.setAttribute('hidden', '');
+        document.getElementById('bank-drawer-backdrop')?.classList.remove('is-open');
+        document.getElementById('bank-drawer-backdrop')?.setAttribute('hidden', '');
+        return;
+      }
       if (e.key !== 'Enter' && e.key !== ' ') return;
       const target = e.target;
       if (target.matches?.('.year-accordion-header, .course-row-main')) {
         e.preventDefault();
         target.click();
+      }
+    });
+
+    // Close planner tools dropdown when clicking outside
+    document.addEventListener('click', (e) => {
+      if (!UI.toolsOpen) return;
+      if (!e.target.closest?.('.planner-tools-wrap')) {
+        UI.toolsOpen = false;
+        const wrap = document.querySelector('.planner-tools-wrap');
+        if (wrap) {
+          wrap.querySelector('.planner-tools-menu')?.setAttribute('hidden', '');
+          wrap.querySelector('.planner-tools-btn')?.setAttribute('aria-expanded', 'false');
+        }
       }
     });
 
@@ -3924,7 +4171,7 @@
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         if (UI.activeTab === 'tree') drawTreeEdges();
-        if (UI.activeTab === 'courses') updateStickyHeaderOffset();
+        if (UI.activeTab === 'courses' || UI.activeTab === 'planner') updateStickyHeaderOffset();
       }, 120);
     });
   }
