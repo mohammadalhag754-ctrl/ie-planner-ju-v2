@@ -88,6 +88,7 @@
   let DEFERRED_INSTALL_PROMPT = null;
 
   let STATE = null;
+  let HAS_SAVED_STATE = false;
   let UI = {
     activeTab: 'setup',
     search: '',
@@ -103,6 +104,7 @@
     bankLockedOpen: false,
     summaryDetailsOpen: false,
     toolsOpen: false,
+    setupExamsOpen: false,
     showRoadmap: false,
     treeCompact: false,
     treeSelectedId: null,
@@ -517,6 +519,7 @@
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           STATE = normalizeState(parsed);
+          HAS_SAVED_STATE = true;
           return;
         }
         throw new Error('Invalid state structure in localStorage');
@@ -524,6 +527,7 @@
     } catch (e) {
       console.warn('Could not read or validate localStorage; falling back to default state:', e);
     }
+    HAS_SAVED_STATE = false;
     STATE = createDefaultState('2024_2025');
   }
 
@@ -1718,18 +1722,30 @@
     };
   }
 
+  function getPlanTotalCredits(plan = getActivePlan()) {
+    if (!plan) return DATA?.meta?.totalCredits || 165;
+    if (typeof plan.totalCredits === 'number' && plan.totalCredits > 0) return plan.totalCredits;
+    const cs = plan.creditSplit;
+    if (cs) {
+      const sum = (cs.university || 0) + (cs.college || 0) + (cs.majorMandatory || 0) + (cs.majorElective || 0);
+      if (sum > 0) return sum;
+    }
+    return DATA?.meta?.totalCredits || 165;
+  }
+
   // ---- Navigation & Header ----
   function updateHeader() {
     const plan = getActivePlan();
     const stats = computeCreditStats();
+    const planTotal = getPlanTotalCredits(plan);
     const planBadge = document.getElementById('header-plan-badge');
     const progBadge = document.getElementById('header-progress-badge');
     const transBadge = document.getElementById('header-transfer-badge');
     const totalEl = document.getElementById('header-total-credits');
 
-    if (totalEl) totalEl.textContent = stats.totalPlan;
+    if (totalEl) totalEl.textContent = planTotal;
     if (planBadge) planBadge.textContent = STATE.planId === '2019' ? 'خطة 2019' : 'خطة 2024/2025';
-    if (progBadge) progBadge.textContent = `${stats.totalCompleted} / ${stats.totalPlan} ساعة`;
+    if (progBadge) progBadge.textContent = `${stats.totalCompleted} / ${planTotal} ساعة`;
     if (transBadge) transBadge.classList.toggle('hidden', !STATE.transferMode);
 
     // Context test-case banner
@@ -1797,11 +1813,14 @@
     const container = document.getElementById('panel-setup');
     const plan = getActivePlan();
     const stats = computeCreditStats();
+    const planTotal = getPlanTotalCredits(plan);
+    const remainingForPlan = Math.max(0, planTotal - stats.totalProjected);
     const pStatus = getPlacementStatus();
     const regularTarget = STATE.summerIntent
       ? DATA.recommendationRules.regularCreditsWithSummer
       : DATA.recommendationRules.regularCreditsWithoutSummer;
     const summerTarget = DATA.recommendationRules.summerCredits;
+    const isReturning = HAS_SAVED_STATE;
 
     const overridesHtml = (() => {
       const ovs = Object.entries(plan.overrides || {});
@@ -1826,13 +1845,18 @@
 
     const planCardsHtml = Object.entries(DATA.plans).map(([pid, p]) => {
       const selected = STATE.planId === pid;
+      const pTotal = getPlanTotalCredits(p);
+      const admitCriteria = pid === '2019'
+        ? 'للطلبة المقبولين قبل فصل 2024/2025'
+        : 'للطلبة المقبولين من 2024/2025 فصاعداً';
       return `
         <button type="button" class="choice-card ${selected ? 'selected' : ''}" data-action="select-plan" data-plan-id="${escapeHtml(pid)}" aria-pressed="${selected}">
           <div class="choice-card-head">
             <span class="choice-card-title">${escapeHtml(p.label)}</span>
             <span class="choice-radio-dot" aria-hidden="true"></span>
           </div>
-          <p class="muted-text">شرط التدريب الميداني: <strong>${p.trainingMinCredits} ساعة معتمدة</strong></p>
+          <p class="muted-text plan-card-meta"><strong>${pTotal} ساعة</strong> · شرط التدريب الميداني: <strong>${p.trainingMinCredits} ساعة</strong></p>
+          <p class="plan-admit-hint">${admitCriteria}</p>
           <div class="credit-split-mini">
             <div class="split-cell"><strong>${p.creditSplit.university}</strong><span>جامعة</span></div>
             <div class="split-cell"><strong>${p.creditSplit.college}</strong><span>كلية</span></div>
@@ -1843,131 +1867,167 @@
       `;
     }).join('');
 
-    const placementHtml = ['english', 'arabic', 'computer'].map((examKey) => {
+    const placementHtml = ['arabic', 'english', 'computer'].map((examKey) => {
       const exam = plan.placementExams[examKey];
-      const optionsHtml = exam.options.map((opt) =>
-        `<option value="${escapeHtml(opt.key)}" ${STATE.placement[examKey] === opt.key ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`
-      ).join('');
+      const segButtonsHtml = exam.options.map((opt) => {
+        const isAct = STATE.placement[examKey] === opt.key;
+        return `<button type="button" class="exam-seg-btn ${isAct ? 'active' : ''}" data-action="placement-seg" data-exam="${examKey}" data-key="${escapeHtml(opt.key)}" aria-pressed="${isAct}">${escapeHtml(opt.label)}</button>`;
+      }).join('');
       let statusLine = '';
       if (examKey === 'computer') {
         statusLine = pStatus.needsComputerRemedial
           ? (pStatus.computerCleared
-            ? `<div class="exam-status-alert badge-done">✅ تم إنهاء أساسيات الحاسوب 1932099 — مادة 0907101 مفتوحة.</div>`
-            : `<div class="exam-status-alert badge-danger">🔒 تم قفل المهارات الحاسوبية (0907101) حتى إنهاء 1932099.</div>`)
-          : `<div class="exam-status-alert badge-done">✅ معفي من 1932099 — مادة 0907101 متاحة مباشرة.</div>`;
+            ? `<div class="exam-status-alert badge-done">تم إنهاء أساسيات الحاسوب 1932099 — مادة 0907101 مفتوحة.</div>`
+            : `<div class="exam-status-alert badge-danger">تم قفل المهارات الحاسوبية (0907101) حتى إنهاء 1932099.</div>`)
+          : `<div class="exam-status-alert badge-done">معفي من 1932099 — مادة 0907101 متاحة مباشرة.</div>`;
       } else if (examKey === 'english') {
         statusLine = pStatus.engTotal > 0
-          ? `<div class="exam-status-alert badge-defer">مسار منفصل (خارج الـ 165): ${pStatus.engTotal} مادة خلال أول سنتين.</div>`
-          : `<div class="exam-status-alert badge-done">✅ إعفاء كامل من مسار اللغة الإنجليزية.</div>`;
+          ? `<div class="exam-status-alert badge-defer">مسار منفصل (خارج الـ ${planTotal}): ${pStatus.engTotal} مادة خلال أول سنتين.</div>`
+          : `<div class="exam-status-alert badge-done">إعفاء كامل من مسار اللغة الإنجليزية.</div>`;
       } else {
         statusLine = pStatus.arTotal > 0
-          ? `<div class="exam-status-alert badge-defer">مسار منفصل (خارج الـ 165): ${pStatus.arTotal} مادة خلال أول سنتين.</div>`
-          : `<div class="exam-status-alert badge-done">✅ إعفاء كامل من مسار اللغة العربية.</div>`;
+          ? `<div class="exam-status-alert badge-defer">مسار منفصل (خارج الـ ${planTotal}): ${pStatus.arTotal} مادة خلال أول سنتين.</div>`
+          : `<div class="exam-status-alert badge-done">إعفاء كامل من مسار اللغة العربية.</div>`;
       }
 
       return `
         <div class="exam-box">
-          <div>
+          <div class="exam-box-head">
             <h3 class="exam-box-title">${escapeHtml(exam.label)}</h3>
             <span class="exam-id">رقم الامتحان: <code>${escapeHtml(exam.examId)}</code></span>
           </div>
-          <select class="form-select" data-action="placement-change" data-exam="${examKey}" aria-label="${escapeHtml(exam.label)}">
-            ${optionsHtml}
-          </select>
+          <div class="exam-seg-group" role="group" aria-label="${escapeHtml(exam.label)}">
+            ${segButtonsHtml}
+          </div>
           ${statusLine}
           ${exam.note ? `<p class="exam-note">${escapeHtml(exam.note)}</p>` : ''}
         </div>
       `;
     }).join('');
 
+    // Live single-sentence summary in student language
+    const remParts = [];
+    if (pStatus.arTotal > 0) remParts.push(`${pStatus.arTotal} عربي`);
+    if (pStatus.engTotal > 0) remParts.push(`${pStatus.engTotal} إنجليزي`);
+    if (pStatus.needsComputerRemedial && !pStatus.computerCleared) remParts.push('حاسوب 1932099');
+    const examSummaryText = remParts.length === 0
+      ? 'معفي من جميع امتحانات المستوى'
+      : `متبقٍ من الاستدراكي: ${remParts.join(' و')}`;
+    const termSummaryText = STATE.targetTerm === 'summer'
+      ? 'الفصل الصيفي'
+      : STATE.targetTerm === 'regular_2'
+        ? 'الفصل الثاني'
+        : 'الفصل الأول';
+    const summerSummaryText = STATE.summerIntent ? 'مع نية التسجيل بالصيفي' : 'بدون فصل صيفي';
+    const transferSummaryText = STATE.transferMode ? 'طالب محوّل (إبراز عنق الزجاجة)' : 'طالب غير محوّل';
+
     container.innerHTML = `
-      <div class="setup-hero">
-        <div>
-          <h2>أهلاً بك في مخطط الهندسة الصناعية 🎓</h2>
-          <p>أداة تفاعلية ذكية لمساعدتك على اختيار جدولك الدراسي القادم في الجامعة الأردنية بتوازن يحمي معدلك التراكمي ويمنع تأخير التخرج.</p>
+      <div class="setup-page-body">
+        <!-- 1. Welcome Hero (full for new student, compact strip for returning student) -->
+        <div class="setup-hero ${isReturning ? 'is-compact' : ''}">
+          ${isReturning ? '' : `
+          <div class="setup-hero-text">
+            <h2>أهلاً بك في مخطط الهندسة الصناعية</h2>
+            <p>أداة تفاعلية ذكية لمساعدتك على اختيار جدولك الدراسي القادم في الجامعة الأردنية بتوازن يحمي معدلك التراكمي ويمنع تأخير التخرج.</p>
+          </div>`}
+          <div class="setup-hero-stats">
+            <div class="hero-stat">
+              <strong class="ltr-num">${stats.totalCompleted}</strong>
+              <span>ساعة منجزة</span>
+            </div>
+            <div class="hero-stat">
+              <strong class="ltr-num">${remainingForPlan}</strong>
+              <span>متبقية للتخرج</span>
+              <small class="hero-stat-sub">بعد المسجّلة حالياً ${stats.totalInProgress} ساعة</small>
+            </div>
+            <div class="hero-stat">
+              <strong class="ltr-num">${plan.trainingMinCredits}</strong>
+              <span>ساعة للتدريب</span>
+            </div>
+          </div>
         </div>
-        <div class="setup-hero-stats">
-          <div class="hero-stat"><strong>${stats.totalCompleted}</strong><span>ساعة منجزة</span></div>
-          <div class="hero-stat"><strong>${stats.remainingCredits}</strong><span>متبقية للتخرج</span></div>
-          <div class="hero-stat"><strong>${plan.trainingMinCredits}</strong><span>ساعة للتدريب</span></div>
+
+        <!-- 2. The Three Questions -->
+        <div class="setup-grid">
+          <!-- Question 1: Study Plan -->
+          <article class="card setup-card-full">
+            <h2 class="card-title"><span class="step-badge">1</span> أي خطة دراسية؟</h2>
+            <div class="plan-options">${planCardsHtml}</div>
+            ${overridesHtml}
+          </article>
+
+          <!-- Question 2: Next Term & Summer -->
+          <article class="card">
+            <h2 class="card-title"><span class="step-badge">2</span> أي فصل قادم؟</h2>
+            <div class="segmented-group" role="group" aria-label="نوع الفصل القادم">
+              <button type="button" class="seg-btn ${STATE.targetTerm === 'regular_1' ? 'active' : ''}" data-action="set-target-term" data-term="regular_1">فصل أول</button>
+              <button type="button" class="seg-btn ${STATE.targetTerm === 'regular_2' ? 'active' : ''}" data-action="set-target-term" data-term="regular_2">فصل ثانٍ</button>
+              <button type="button" class="seg-btn ${STATE.targetTerm === 'summer' ? 'active' : ''}" data-action="set-target-term" data-term="summer">صيفي</button>
+            </div>
+
+            <label class="switch-row ${STATE.summerIntent ? 'active' : ''}" for="toggle-summer-intent" style="margin-top: 12px;">
+              <div class="switch-text">
+                <strong>هل تنوي التسجيل بالفصل الصيفي؟</strong>
+                <span>${STATE.summerIntent
+                  ? `نعم: اقتراح ${regularTarget.min}–${regularTarget.max} ساعة عادي و ${summerTarget.min}–${summerTarget.max} صيفي.`
+                  : `لا: اقتراح ${regularTarget.min}–${regularTarget.max} ساعة بالفصل العادي.`
+                }</span>
+              </div>
+              <span class="toggle-switch">
+                <input type="checkbox" id="toggle-summer-intent" ${STATE.summerIntent ? 'checked' : ''} />
+                <span class="toggle-slider"></span>
+              </span>
+            </label>
+          </article>
+
+          <!-- Question 3: Transfer Student -->
+          <article class="card">
+            <h2 class="card-title"><span class="step-badge">3</span> طالب محوّل؟</h2>
+            <div class="segmented-group two-col" role="group" aria-label="حالة التحويل">
+              <button type="button" class="seg-btn ${!STATE.transferMode ? 'active' : ''}" data-action="set-transfer-mode" data-mode="0" aria-pressed="${!STATE.transferMode}">لا</button>
+              <button type="button" class="seg-btn ${STATE.transferMode ? 'active transfer-seg-active' : ''}" data-action="set-transfer-mode" data-mode="1" aria-pressed="${STATE.transferMode}">نعم</button>
+            </div>
+            <p class="muted-text" style="margin: 10px 0 0; font-size:0.83rem;">يُبرز مواد «عنق الزجاجة» التي تفتح أكبر عدد من المواد اللاحقة في القائمة والجدول والشجرة، ويرفع أولويتها بالمحرك لمراعاة المواد المعادلة.</p>
+
+            <div class="overrides-box" style="margin-top: 12px;">
+              <strong>أبرز مواد عنق الزجاجة حالياً في الخطة:</strong>
+              <div class="inspector-chip-list" style="margin-top: 8px;">
+                ${getTopBottlenecks(5).map(({ eff, remDown }) =>
+                  `<span class="badge badge-bottleneck">${escapeHtml(eff.name)} · يفتح ${remDown}</span>`
+                ).join('')}
+              </div>
+            </div>
+          </article>
+
+          <!-- 3. Collapsible Placement Exams Section (Collapsed by default) -->
+          <article class="card setup-card-full setup-exams-accordion ${UI.setupExamsOpen ? 'is-open' : ''}">
+            <button type="button" class="setup-exams-toggle" data-action="toggle-setup-exams" aria-expanded="${UI.setupExamsOpen ? 'true' : 'false'}">
+              <div class="setup-exams-toggle-text">
+                <strong>نتائج امتحانات المستوى — عدّلها إذا لم تكن معفى من الكل</strong>
+                <span class="muted-text">${escapeHtml(examSummaryText)}</span>
+              </div>
+              <svg class="setup-exams-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="setup-exams-body" ${UI.setupExamsOpen ? '' : 'hidden'}>
+              <p class="muted-text" style="margin: 0 0 12px;">تُطبّق القيود تلقائياً: عند عدم النجاح بالحاسوب تُقفل مادة <code>0907101</code>، وتُعرض مواد العربي والإنجليزي المتبقية بمسار منفصل خارج الـ ${planTotal} ساعة.</p>
+              <div class="placement-grid">${placementHtml}</div>
+            </div>
+          </article>
+
+          <!-- 4. Live Summary Card -->
+          <article class="card setup-card-full setup-live-summary" aria-live="polite">
+            <span class="setup-summary-label">إعدادك الحالي</span>
+            <p class="setup-summary-sentence">
+              أنت على <strong>${escapeHtml(plan.label)}</strong> (${planTotal} ساعة)، تخطط لـ <strong>${termSummaryText}</strong> ${summerSummaryText}، ${examSummaryText}، ووضعك: <strong>${transferSummaryText}</strong>.
+            </p>
+          </article>
         </div>
       </div>
 
-      <div class="setup-grid">
-        <!-- Step 1: Plan Selection -->
-        <article class="card setup-card-full">
-          <h2 class="card-title"><span class="step-badge">1</span> اختر الخطة الدراسية</h2>
-          <div class="plan-options">${planCardsHtml}</div>
-          ${overridesHtml}
-        </article>
-
-        <!-- Step 2: Placement Exams -->
-        <article class="card setup-card-full">
-          <h2 class="card-title"><span class="step-badge">2</span> نتائج امتحانات المستوى الثلاثة</h2>
-          <p class="muted-text" style="margin-bottom: 12px;">تُطبّق القيود تلقائياً: عند عدم النجاح بالحاسوب تُقفل مادة <code>0907101</code>، وتُعرض مواد العربي والإنجليزي المتبقية بمسار منفصل خارج الـ 165 ساعة.</p>
-          <div class="placement-grid">${placementHtml}</div>
-        </article>
-
-        <!-- Step 3: Summer Intent & Target Term -->
-        <article class="card">
-          <h2 class="card-title"><span class="step-badge">3</span> الفصل الصيفي ونوع الفصل القادم</h2>
-          <label class="switch-row ${STATE.summerIntent ? 'active' : ''}" for="toggle-summer-intent">
-            <div class="switch-text">
-              <strong>هل تنوي التسجيل بالفصل الصيفي؟</strong>
-              <span>${STATE.summerIntent
-                ? `نعم: اقتراح ${regularTarget.min}–${regularTarget.max} ساعة عادي و ${summerTarget.min}–${summerTarget.max} صيفي.`
-                : `لا: اقتراح ${regularTarget.min}–${regularTarget.max} ساعة بالفصل العادي.`
-              }</span>
-            </div>
-            <span class="toggle-switch">
-              <input type="checkbox" id="toggle-summer-intent" ${STATE.summerIntent ? 'checked' : ''} />
-              <span class="toggle-slider"></span>
-            </span>
-          </label>
-
-          <div style="margin-top: 14px;">
-            <label class="muted-text" style="display:block; font-weight:700; margin-bottom:8px;">ما نوع الفصل الذي تخطط له حالياً؟</label>
-            <div class="segmented-group">
-              <button type="button" class="seg-btn ${STATE.targetTerm === 'regular_1' ? 'active' : ''}" data-action="set-target-term" data-term="regular_1">فصل أول (عادي)</button>
-              <button type="button" class="seg-btn ${STATE.targetTerm === 'regular_2' ? 'active' : ''}" data-action="set-target-term" data-term="regular_2">فصل ثانٍ (عادي)</button>
-              <button type="button" class="seg-btn ${STATE.targetTerm === 'summer' ? 'active' : ''}" data-action="set-target-term" data-term="summer">فصل صيفي</button>
-            </div>
-          </div>
-        </article>
-
-        <!-- Step 4: Transfer Student Mode -->
-        <article class="card">
-          <h2 class="card-title"><span class="step-badge">4</span> وضع خاص للطلاب المحوّلين</h2>
-          <label class="switch-row ${STATE.transferMode ? 'transfer-active' : ''}" for="toggle-transfer-mode">
-            <div class="switch-text">
-              <strong>تفعيل وضع الطالب المحوّل</strong>
-              <span>يُبرز مواد «عنق الزجاجة» التي تفتح أكبر عدد من المواد اللاحقة في القائمة والجدول والشجرة، ويرفع أولويتها بالمحرك.</span>
-            </div>
-            <span class="toggle-switch purple">
-              <input type="checkbox" id="toggle-transfer-mode" ${STATE.transferMode ? 'checked' : ''} />
-              <span class="toggle-slider"></span>
-            </span>
-          </label>
-
-          <div class="overrides-box" style="margin-top: 14px;">
-            <strong>أبرز مواد عنق الزجاجة حالياً في الخطة:</strong>
-            <div class="inspector-chip-list" style="margin-top: 8px;">
-              ${getTopBottlenecks(5).map(({ eff, remDown }) =>
-                `<span class="badge badge-bottleneck">${escapeHtml(eff.name)} · يفتح ${remDown}</span>`
-              ).join('')}
-            </div>
-          </div>
-        </article>
-      </div>
-
-      <div class="setup-cta-bar card card-tint">
-        <div>
-          <strong>جاهز للخطوة التالية؟</strong>
-          <p class="muted-text">حدّد المواد التي أنجزتها أو المسجلة حالياً لتفعيل محرك الاقتراح الذكي والشجرة التفاعلية.</p>
-        </div>
-        <div style="display:flex; gap:10px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-lg" data-action="go-tab" data-tab="courses">حفظ والمتابعة لاختيار المواد ←</button>
-        </div>
+      <!-- 5. Sticky Bottom CTA Bar (above mobile bottom nav) -->
+      <div class="setup-sticky-cta">
+        <p class="setup-privacy-note">يُحفظ إعدادك محلياً في متصفحك فقط</p>
+        <button type="button" class="btn btn-primary setup-cta-btn" data-action="go-tab" data-tab="courses">حفظ ومتابعة لاختيار المواد ←</button>
       </div>
     `;
   }
@@ -3724,19 +3784,58 @@
       } else if (action === 'select-plan') {
         const nextPlanId = el.dataset.planId;
         if (nextPlanId !== STATE.planId) {
-          // Keep placement remaining count when switching between 2019 & 2024/2025
-          const prevStatus = getPlacementStatus();
-          STATE.planId = nextPlanId;
-          const nextPlan = getActivePlan(nextPlanId);
-          // Match closest English option by remainingCourses
-          const engMatch = nextPlan.placementExams.english.options.find((o) => o.remainingCourses === prevStatus.engTotal)
-            || nextPlan.placementExams.english.options[nextPlan.placementExams.english.options.length - 1];
-          STATE.placement.english = engMatch.key;
-          if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
-          saveState();
-          renderSetupTab();
-          showToast(`تم التبديل إلى ${nextPlan.label} وتطبيق الأرقام والساعات تلقائياً.`, 'success');
+          const applyPlanSwitch = () => {
+            // Keep placement remaining count when switching between 2019 & 2024/2025
+            const prevStatus = getPlacementStatus();
+            STATE.planId = nextPlanId;
+            const nextPlan = getActivePlan(nextPlanId);
+            // Match closest English option by remainingCourses
+            const engMatch = nextPlan.placementExams.english.options.find((o) => o.remainingCourses === prevStatus.engTotal)
+              || nextPlan.placementExams.english.options[nextPlan.placementExams.english.options.length - 1];
+            STATE.placement.english = engMatch.key;
+            if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+            else saveState();
+            renderSetupTab();
+            showToast(`تم التبديل إلى ${nextPlan.label} وتطبيق الأرقام والساعات تلقائياً.`, 'success');
+          };
+
+          const hasSelected = STATE.completedIds.length > 0
+            || STATE.inProgressIds.length > 0
+            || STATE.uniCompleted > 0
+            || STATE.elecCompleted > 0
+            || STATE.plannedItems.length > 0;
+          if (hasSelected) {
+            const nextPlan = getActivePlan(nextPlanId);
+            const nextTotal = getPlanTotalCredits(nextPlan);
+            UI.pendingConfirm = applyPlanSwitch;
+            document.getElementById('confirm-dialog-message').textContent =
+              `لديك مواد مختارة سابقاً. عند التبديل إلى «${nextPlan.label}» (${nextTotal} ساعة / شرط التدريب ${nextPlan.trainingMinCredits} ساعة)، ستبقى موادك محفوظة وتُطابَق أرقامها البديلة (altIds) وساعاتها تلقائياً مع الخطة الجديدة. هل تريد المتابعة؟`;
+            document.getElementById('confirm-dialog')?.showModal();
+          } else {
+            applyPlanSwitch();
+          }
         }
+      } else if (action === 'set-transfer-mode') {
+        const nextMode = el.dataset.mode === '1';
+        if (STATE.transferMode !== nextMode) {
+          STATE.transferMode = nextMode;
+          if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+          else saveState();
+          renderSetupTab();
+          showToast(STATE.transferMode ? 'تم تفعيل وضع الطلاب المحوّلين وإبراز مواد عنق الزجاجة.' : 'تم إيقاف وضع الطلاب المحوّلين.', 'info');
+        }
+      } else if (action === 'toggle-setup-exams') {
+        UI.setupExamsOpen = !UI.setupExamsOpen;
+        const acc = el.closest('.setup-exams-accordion');
+        const body = acc?.querySelector('.setup-exams-body');
+        if (acc) acc.classList.toggle('is-open', UI.setupExamsOpen);
+        if (body) body.hidden = !UI.setupExamsOpen;
+        el.setAttribute('aria-expanded', UI.setupExamsOpen ? 'true' : 'false');
+      } else if (action === 'placement-seg') {
+        STATE.placement[el.dataset.exam] = el.dataset.key;
+        if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);
+        else saveState();
+        renderSetupTab();
       } else if (action === 'set-target-term' || action === 'planner-set-term') {
         STATE.targetTerm = el.dataset.term;
         if (!STATE.hasCustomizedSchedule) applyAutoRecommendation(true);

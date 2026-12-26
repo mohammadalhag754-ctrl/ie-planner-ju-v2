@@ -848,6 +848,188 @@ code {
   color: #FFFFFF;
 }
 
+.setup-hero.is-compact {
+  padding: 12px 16px;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+.setup-hero.is-compact .setup-hero-stats {
+  width: 100%;
+  justify-content: space-between;
+}
+.setup-hero.is-compact .hero-stat {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 8px 10px;
+}
+.setup-hero.is-compact .hero-stat strong {
+  font-size: 1.15rem;
+}
+.hero-stat-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+  line-height: 1.25;
+}
+
+.plan-card-meta {
+  margin: 0;
+  font-size: 0.86rem;
+}
+.plan-admit-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.seg-btn.transfer-seg-active {
+  background: var(--status-bottleneck);
+  border-color: var(--status-bottleneck);
+  color: #FFFFFF;
+}
+
+/* Collapsible Placement Exams Accordion */
+.setup-exams-accordion {
+  padding: 0;
+  overflow: hidden;
+}
+.setup-exams-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: none;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-align: start;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.setup-exams-toggle:hover {
+  background: var(--bg-surface-alt);
+}
+.setup-exams-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.setup-exams-toggle-text strong {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+.setup-exams-toggle-text span {
+  font-size: 0.8rem;
+}
+.setup-exams-chevron {
+  flex: 0 0 auto;
+  color: var(--brand-petrol);
+  transition: transform 0.2s ease;
+}
+.setup-exams-accordion.is-open .setup-exams-chevron {
+  transform: rotate(180deg);
+}
+.setup-exams-body {
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface-alt);
+}
+.setup-exams-body[hidden] { display: none; }
+
+.exam-box-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.exam-seg-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.exam-seg-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+  line-height: 1.25;
+  transition: all 0.14s ease;
+}
+.exam-seg-btn:hover {
+  border-color: var(--color-primary);
+}
+.exam-seg-btn.active {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-primary-text);
+}
+
+/* Live Setup Summary Card */
+.setup-live-summary {
+  background: var(--color-tint-soft);
+  border: 1px solid var(--border-strong);
+  padding: 14px 16px;
+}
+.setup-summary-label {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--color-primary);
+  margin-bottom: 4px;
+}
+.setup-summary-sentence {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+
+/* Bottom Padding so Sticky CTA Never Covers Last Card */
+.setup-page-body {
+  padding-bottom: 92px;
+}
+
+/* Sticky Bottom CTA Bar (directly above mobile bottom nav on mobile) */
+.setup-sticky-cta {
+  position: fixed;
+  bottom: 0;
+  inset-inline: 0;
+  z-index: 70;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-strong);
+  box-shadow: 0 -6px 20px rgba(15, 42, 51, 0.1);
+  padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.setup-privacy-note {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.setup-cta-btn {
+  min-width: 240px;
+  justify-content: center;
+}
+
 .setup-cta-bar {
   margin-top: 22px;
   display: flex;
@@ -2870,6 +3052,20 @@ code {
   .btn { white-space: normal; }
   .setup-hero { padding: 18px; }
   .setup-hero h2 { font-size: 1.25rem; }
+  .setup-hero-stats { width: 100%; justify-content: space-between; gap: 8px; }
+  .hero-stat { flex: 1 1 0; min-width: 0; padding: 8px 8px; }
+  .hero-stat strong { font-size: 1.15rem; }
+  .setup-page-body { padding-bottom: 108px; }
+  .setup-sticky-cta {
+    bottom: var(--mobile-nav-height);
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 9px 12px;
+  }
+  .setup-privacy-note { text-align: center; font-size: 0.74rem; }
+  .setup-cta-btn { width: 100%; min-width: 0; }
+  .exam-seg-btn { font-size: 0.78rem; padding: 9px 8px; }
   .toast-container { bottom: calc(var(--mobile-nav-height) + 12px); inset-inline: 12px; max-width: none; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .kpi-value { font-size: 1.3rem; }
