@@ -1444,6 +1444,9 @@
             code: eff.displayId,
             credits: eff.credits,
             difficulty: eff.difficulty,
+            category: eff.category || '',
+            deferrable: Boolean(eff.deferrable),
+            minCredits: Number(eff.minCredits) || 0,
             regularSemOnly: Boolean(eff.regularSemOnly),
             labCount: getLabCount(eff),
             hasImplicitLab: hasImplicitLab(eff),
@@ -1482,8 +1485,23 @@
       });
     }
 
-    // ---- Global Rebalancing Pass (treats all roadmap semesters as one unit) ----
-    const maxMergeCap = Math.max(regCapMax, 18);
+    // ---- Unified Distribution & No-Tail Rebalancing Pass ----
+    const REG_TARGET_MIN = 16;
+    const REG_MAX = 18;
+    const SUMMER_MAX = 9;
+    const MAX_LABS = 2;
+    const SHORT_TAIL_CREDITS = 6;
+
+    const baseDoneIds = new Set([...STATE.completedIds, ...STATE.inProgressIds]);
+    let baseCompletedCredits = (STATE.uniCompleted + STATE.uniInProgress) * 3 + (STATE.elecCompleted + STATE.elecInProgress) * 3;
+    for (const id of baseDoneIds) {
+      const eff = getEffectiveCourse(id, planId);
+      if (eff) baseCompletedCredits += eff.credits;
+    }
+
+    function termMaxCredits(term) {
+      return term.termType === 'summer' ? SUMMER_MAX : REG_MAX;
+    }
 
     function termLabsCount(term) {
       return term.items.reduce((s, x) => s + (x.labCount || 0), 0);
@@ -1495,20 +1513,58 @@
       term.hasProject = term.items.some((x) => x.id === PROJ1_ID || x.id === PROJ2_ID);
     }
 
-    function prereqSatisfiedBefore(item, targetIdx) {
+    function removeEmptyTerms() {
+      for (let i = terms.length - 1; i >= 0; i--) {
+        if (terms[i].items.length === 0) terms.splice(i, 1);
+      }
+    }
+
+    function getLastNonTrainingIdx() {
+      for (let i = terms.length - 1; i >= 0; i--) {
+        if (!terms[i].hasTraining && terms[i].items.length > 0) return i;
+      }
+      return -1;
+    }
+
+    function isShortTailTerm(term) {
+      if (!term || term.hasTraining || term.items.length === 0) return false;
+      const labsOnly = term.items.length <= 2 && term.items.every((x) => (x.labCount || 0) > 0);
+      return term.credits < SHORT_TAIL_CREDITS || labsOnly;
+    }
+
+    function findTermIdxOfCourse(courseId) {
+      return terms.findIndex((t) => t.items.some((x) => x.type === 'course' && x.id === courseId));
+    }
+
+    function creditsCompletedBefore(destIdx) {
+      let total = baseCompletedCredits;
+      for (let k = 0; k < destIdx; k++) {
+        for (const x of terms[k].items) {
+          if (x.type === 'course' || x.type === 'uni' || x.type === 'elec') {
+            total += x.credits || 0;
+          }
+        }
+      }
+      return total;
+    }
+
+    function prereqsSatisfiedBefore(item, destIdx) {
       if (item.type !== 'course') return true;
-      const doneBefore = new Set([...STATE.completedIds, ...STATE.inProgressIds]);
-      for (let k = 0; k < targetIdx; k++) {
+      const doneBefore = new Set(baseDoneIds);
+      for (let k = 0; k < destIdx; k++) {
         for (const x of terms[k].items) {
           if (x.type === 'course') doneBefore.add(x.id);
         }
       }
-      const inTarget = new Set(terms[targetIdx].items.filter((x) => x.type === 'course').map((x) => x.id));
+      const inDest = new Set(terms[destIdx].items.filter((x) => x.type === 'course').map((x) => x.id));
       for (const p of item.prereqs || []) {
         if (!doneBefore.has(p)) return false;
       }
       for (const p of item.coreqs || []) {
-        if (!doneBefore.has(p) && !inTarget.has(p)) return false;
+        if (!doneBefore.has(p) && !inDest.has(p)) return false;
+      }
+      if ((item.minCredits || 0) > 0 && creditsCompletedBefore(destIdx) < item.minCredits) {
+        return false;
       }
       return true;
     }
@@ -1524,175 +1580,259 @@
       return false;
     }
 
-    function findTermIdxOfCourse(courseId) {
-      return terms.findIndex((t) => t.items.some((x) => x.type === 'course' && x.id === courseId));
-    }
-
-    function isFlexibleCourse(item, termIdx) {
+    function isFlexibleItem(item, termIdx) {
       if (!item) return false;
       if (item.id === PROJ1_ID || item.id === PROJ2_ID || item.id === TRAINING_ID) return false;
-      if (item.type === 'uni' || item.type === 'elec' || item.type === 'rem_ar' || item.type === 'rem_en') return true;
+      if (item.type === 'uni' || item.type === 'elec' || item.type === 'rem_ar' || item.type === 'rem_en' || item.type === 'rem_comp') return true;
       if (item.type !== 'course') return false;
       return !hasDownstreamInRange(item, termIdx, terms.length - 1);
     }
 
-    function isOrphanTrailingRegularTerm(term) {
-      if (!term || term.hasTraining || term.termType === 'summer' || term.items.length === 0) return false;
-      const onlyOneOrTwoLabs = term.items.length <= 2 && term.items.every((x) => (x.labCount || 0) > 0);
-      return term.credits < 6 || onlyOneOrTwoLabs;
+    // Priority: pull explicit labs and college support courses early before other items
+    function getPullPriority(item) {
+      if (item.id === PROJ1_ID || item.id === PROJ2_ID || item.id === TRAINING_ID) return 7;
+      if ((item.labCount || 0) > 0 && !item.hasImplicitLab) return 0;
+      if (item.type === 'course' && item.category === 'college') return 1;
+      if (item.hasImplicitLab) return 2;
+      if (item.type === 'rem_comp' || item.type === 'rem_ar' || item.type === 'rem_en') return 3;
+      if (item.type === 'uni') return 4;
+      if (item.type === 'elec') return 5;
+      return 6;
     }
 
-    function canPlaceItemInTerm(item, destIdx, srcIdx, opts = {}) {
+    function checkMoveBlockers(item, destIdx, srcIdx, opts = {}) {
+      const reasons = [];
       const dest = terms[destIdx];
-      if (!dest) return false;
-      const maxCredits = opts.maxCredits ?? regCapMax;
-      const maxLabs = opts.maxLabs ?? 2;
-      const ignoreCredits = Boolean(opts.ignoreCredits);
+      if (!dest || destIdx === srcIdx) return ['invalid'];
+
+      const maxCredits = opts.maxCredits ?? termMaxCredits(dest);
+      const maxLabs = opts.maxLabs ?? MAX_LABS;
       const removedCredits = opts.removedCredits ?? 0;
       const removedLabs = opts.removedLabs ?? 0;
 
-      if (dest.termType === 'summer') return false;
-      if (item.regularSemOnly && dest.termType === 'summer') return false;
+      // Field training isolation
       if (dest.hasTraining) {
-        if (!(item.id === PROJ2_ID && dest.items.length === 1 && dest.items[0].id === TRAINING_ID)) return false;
+        const allowProj2Pair = item.id === PROJ2_ID && dest.termType !== 'summer' && dest.items.length === 1 && dest.items[0].id === TRAINING_ID;
+        if (!allowProj2Pair) reasons.push('training');
+      }
+      if (item.id === TRAINING_ID) {
+        const allowProj2Pair = dest.termType !== 'summer' && dest.items.length === 1 && dest.items[0].id === PROJ2_ID;
+        if (dest.items.length > 0 && !allowProj2Pair) reasons.push('training');
       }
 
-      // Preserve Project 1 -> Project 2 order across regular terms
+      // Summer rules
+      if (dest.termType === 'summer') {
+        if (item.regularSemOnly || item.id === TRAINING_ID || (item.difficulty || 0) >= hardThreshold) {
+          reasons.push('summer');
+        }
+      }
+
+      // Graduation projects sequence (Project 1 -> Project 2 in following regular term)
       if (item.id === PROJ1_ID) {
         const p2Idx = findTermIdxOfCourse(PROJ2_ID);
-        if (p2Idx !== -1 && destIdx >= p2Idx) return false;
+        if (dest.termType === 'summer' || (p2Idx !== -1 && destIdx >= p2Idx)) {
+          reasons.push('project_seq');
+        }
       }
       if (item.id === PROJ2_ID) {
         const p1Idx = findTermIdxOfCourse(PROJ1_ID);
-        if (p1Idx !== -1 && destIdx <= p1Idx) return false;
-      }
-
-      if (!ignoreCredits && dest.credits - removedCredits + item.credits > maxCredits) return false;
-      const nextLabs = termLabsCount(dest) - removedLabs + (item.labCount || 0);
-      if ((item.labCount || 0) > 0 && nextLabs > maxLabs) return false;
-
-      if (destIdx < srcIdx && !prereqSatisfiedBefore(item, destIdx)) return false;
-      if (destIdx > srcIdx && hasDownstreamInRange(item, srcIdx, destIdx)) return false;
-      return true;
-    }
-
-    // Step 1: Direct move from trailing orphan regular term to the OLDEST eligible previous regular term
-    let safety = 0;
-    while (safety++ < 12) {
-      let lastRegIdx = -1;
-      for (let i = terms.length - 1; i >= 0; i--) {
-        if (!terms[i].hasTraining && terms[i].termType !== 'summer' && terms[i].items.length > 0) {
-          lastRegIdx = i;
-          break;
+        if (dest.termType === 'summer' || (p1Idx !== -1 && destIdx <= p1Idx)) {
+          reasons.push('project_seq');
         }
       }
-      if (lastRegIdx <= 0 || !isOrphanTrailingRegularTerm(terms[lastRegIdx])) break;
 
-      const src = terms[lastRegIdx];
-      let movedAny = false;
-      for (let m = src.items.length - 1; m >= 0; m--) {
-        const item = src.items[m];
-        for (let j = 0; j < lastRegIdx; j++) {
-          if (canPlaceItemInTerm(item, j, lastRegIdx, { maxCredits: regCapMax, maxLabs: 2 })) {
-            terms[j].items.push(item);
-            src.items.splice(m, 1);
-            recalcTermMeta(terms[j]);
-            recalcTermMeta(src);
-            movedAny = true;
+      // Prerequisites / corequisites / minCredits when pulling earlier; downstream when pushing later
+      if (destIdx < srcIdx && !prereqsSatisfiedBefore(item, destIdx)) {
+        reasons.push('prereq');
+      }
+      if (destIdx > srcIdx && hasDownstreamInRange(item, srcIdx, destIdx)) {
+        reasons.push('prereq');
+      }
+
+      // Credit cap (18 regular, 9 summer)
+      if (!opts.ignoreCredits && dest.credits - removedCredits + (item.credits || 0) > maxCredits) {
+        reasons.push('credits');
+      }
+
+      // Lab cap (max 2 labs including implicit lab)
+      if ((item.labCount || 0) > 0 && termLabsCount(dest) - removedLabs + item.labCount > maxLabs) {
+        reasons.push('labs');
+      }
+
+      return reasons;
+    }
+
+    function canPlaceItem(item, destIdx, srcIdx, opts = {}) {
+      return checkMoveBlockers(item, destIdx, srcIdx, opts).length === 0;
+    }
+
+    function moveItem(srcIdx, itemIdx, destIdx) {
+      const [item] = terms[srcIdx].items.splice(itemIdx, 1);
+      terms[destIdx].items.push(item);
+      recalcTermMeta(terms[srcIdx]);
+      recalcTermMeta(terms[destIdx]);
+      removeEmptyTerms();
+    }
+
+    // Single unified loop:
+    // 1) Fill underfilled earlier regular terms (< 16 cr) & early-pull labs/college courses
+    // 2) Rescue any remaining short trailing term (regular or summer) into eligible earlier terms
+    // 3) Fallback swap when credit caps block direct rescue of a short trailing term
+    for (let iter = 0; iter < 60; iter++) {
+      removeEmptyTerms();
+      let changed = false;
+      const lastIdx = getLastNonTrainingIdx();
+      const hasShortTail = lastIdx > 0 && isShortTailTerm(terms[lastIdx]);
+
+      // Pass A: Direct fill of underfilled earlier regular terms (< REG_TARGET_MIN)
+      // Prioritize items from a short trailing term, then explicit labs, then college support courses.
+      for (let destIdx = 0; destIdx < terms.length - 1 && !changed; destIdx++) {
+        const dest = terms[destIdx];
+        if (dest.hasTraining || dest.termType === 'summer') continue;
+        if (dest.credits >= REG_TARGET_MIN) continue;
+
+        const candidates = [];
+        for (let srcIdx = destIdx + 1; srcIdx < terms.length; srcIdx++) {
+          const src = terms[srcIdx];
+          if (src.hasTraining) continue;
+          const fromShortTail = hasShortTail && srcIdx === lastIdx;
+          src.items.forEach((item, itemIdx) => {
+            if (item.id === TRAINING_ID) return;
+            candidates.push({
+              srcIdx,
+              itemIdx,
+              item,
+              fromShortTail: fromShortTail ? 0 : 1,
+              prio: getPullPriority(item)
+            });
+          });
+        }
+
+        candidates.sort((a, b) => {
+          if (a.fromShortTail !== b.fromShortTail) return a.fromShortTail - b.fromShortTail;
+          if (a.prio !== b.prio) return a.prio - b.prio;
+          return b.srcIdx - a.srcIdx;
+        });
+
+        for (const cand of candidates) {
+          if (canPlaceItem(cand.item, destIdx, cand.srcIdx, { maxCredits: REG_MAX, maxLabs: MAX_LABS })) {
+            moveItem(cand.srcIdx, cand.itemIdx, destIdx);
+            changed = true;
             break;
           }
         }
       }
-      if (!movedAny) break;
-    }
+      if (changed) continue;
 
-    // Step 2: Swap pass when direct move is blocked by full credit cap in earlier terms
-    for (let s = 0; s < 12; s++) {
-      let lastRegIdx = -1;
-      for (let i = terms.length - 1; i >= 0; i--) {
-        if (!terms[i].hasTraining && terms[i].termType !== 'summer' && terms[i].items.length > 0) {
-          lastRegIdx = i;
-          break;
+      // Pass B: Early-pull remaining labs & college courses from later terms into ANY eligible earlier term
+      // (regular up to 18 cr, summer up to 9 cr) whenever the trailing term is short or contains labs/college items
+      if (hasShortTail) {
+        const src = terms[lastIdx];
+        const order = src.items
+          .map((item, itemIdx) => ({ item, itemIdx, prio: getPullPriority(item) }))
+          .sort((a, b) => a.prio - b.prio);
+
+        for (const { item, itemIdx } of order) {
+          for (let destIdx = 0; destIdx < lastIdx; destIdx++) {
+            const dest = terms[destIdx];
+            if (dest.hasTraining) continue;
+            if (canPlaceItem(item, destIdx, lastIdx, { maxCredits: termMaxCredits(dest), maxLabs: MAX_LABS })) {
+              moveItem(lastIdx, itemIdx, destIdx);
+              changed = true;
+              break;
+            }
+          }
+          if (changed) break;
         }
       }
-      if (lastRegIdx <= 0 || !isOrphanTrailingRegularTerm(terms[lastRegIdx])) break;
+      if (changed) continue;
 
-      const src = terms[lastRegIdx];
-      let swappedAny = false;
-      for (let m = src.items.length - 1; m >= 0 && !swappedAny; m--) {
-        const item = src.items[m];
-        for (let j = 0; j < lastRegIdx && !swappedAny; j++) {
-          const prevTerm = terms[j];
-          if (prevTerm.termType === 'summer' || prevTerm.hasTraining) continue;
-          if (!canPlaceItemInTerm(item, j, lastRegIdx, { ignoreCredits: true, maxLabs: 2 })) continue;
+      // Pass C: Swap fallback — free space in an earlier regular term by shifting a flexible item
+      // (prefer non-lab/non-college) into an intermediate eligible term so the short tail disappears
+      if (hasShortTail) {
+        const src = terms[lastIdx];
+        for (let m = src.items.length - 1; m >= 0 && !changed; m--) {
+          const item = src.items[m];
+          for (let destIdx = 0; destIdx < lastIdx && !changed; destIdx++) {
+            const dest = terms[destIdx];
+            if (dest.hasTraining || dest.termType === 'summer') continue;
+            if (!canPlaceItem(item, destIdx, lastIdx, { ignoreCredits: true, maxLabs: MAX_LABS })) continue;
 
-          // Find a flexible item inside prevTerm that can move to another later regular term (prefer < lastRegIdx)
-          for (let f = 0; f < prevTerm.items.length && !swappedAny; f++) {
-            const flex = prevTerm.items[f];
-            if (!isFlexibleCourse(flex, j)) continue;
-            if (prevTerm.credits - flex.credits + item.credits > maxMergeCap) continue;
-            const prevLabsAfter = termLabsCount(prevTerm) - (flex.labCount || 0) + (item.labCount || 0);
-            if ((item.labCount || 0) > 0 && prevLabsAfter > 2) continue;
+            const flexList = dest.items
+              .map((flex, fIdx) => ({ flex, fIdx, prio: getPullPriority(flex) }))
+              .filter(({ flex }) => isFlexibleItem(flex, destIdx))
+              .sort((a, b) => b.prio - a.prio);
 
-            // Search later regular terms excluding src (so the trailing orphan term gets emptied)
-            for (let k = j + 1; k < terms.length; k++) {
-              if (k === lastRegIdx) continue;
-              if (canPlaceItemInTerm(flex, k, j, { maxCredits: maxMergeCap, maxLabs: 2 })) {
-                terms[k].items.push(flex);
-                prevTerm.items.splice(f, 1);
-                prevTerm.items.push(item);
-                src.items.splice(m, 1);
-                recalcTermMeta(terms[k]);
-                recalcTermMeta(prevTerm);
-                recalcTermMeta(src);
-                swappedAny = true;
-                break;
+            for (const { flex, fIdx } of flexList) {
+              if (dest.credits - (flex.credits || 0) + (item.credits || 0) > REG_MAX) continue;
+              if ((item.labCount || 0) > 0 && termLabsCount(dest) - (flex.labCount || 0) + item.labCount > MAX_LABS) continue;
+
+              for (let midIdx = destIdx + 1; midIdx < terms.length; midIdx++) {
+                if (midIdx === lastIdx) continue;
+                const mid = terms[midIdx];
+                if (mid.hasTraining) continue;
+                if (canPlaceItem(flex, midIdx, destIdx, { maxCredits: termMaxCredits(mid), maxLabs: MAX_LABS })) {
+                  mid.items.push(flex);
+                  dest.items.splice(fIdx, 1);
+                  dest.items.push(item);
+                  src.items.splice(m, 1);
+                  recalcTermMeta(mid);
+                  recalcTermMeta(dest);
+                  recalcTermMeta(src);
+                  removeEmptyTerms();
+                  changed = true;
+                  break;
+                }
               }
+              if (changed) break;
             }
           }
         }
       }
-      if (!swappedAny) break;
+      if (!changed) break;
     }
 
-    // Step 3: Final cleanup — remove empty terms & merge final < 6 credit term into preceding regular term (<= 18 cr, up to 3 labs)
-    for (let i = terms.length - 1; i >= 0; i--) {
-      if (terms[i].items.length === 0) terms.splice(i, 1);
-    }
+    removeEmptyTerms();
 
-    let lastNonTrainIdx = -1;
-    for (let i = terms.length - 1; i >= 0; i--) {
-      if (!terms[i].hasTraining) {
-        lastNonTrainIdx = i;
-        break;
-      }
-    }
-    if (lastNonTrainIdx > 0 && terms[lastNonTrainIdx].termType !== 'summer' && terms[lastNonTrainIdx].credits < 6) {
-      let prevRegIdx = -1;
-      for (let j = lastNonTrainIdx - 1; j >= 0; j--) {
-        if (!terms[j].hasTraining && terms[j].termType !== 'summer') {
-          prevRegIdx = j;
-          break;
+    // Evaluate whether an unavoidable short trailing term remains and build an explanatory warning
+    let tailWarning = '';
+    const finalLastIdx = getLastNonTrainingIdx();
+    if (finalLastIdx > 0 && isShortTailTerm(terms[finalLastIdx])) {
+      const tailTerm = terms[finalLastIdx];
+      const reasonSet = new Set();
+      for (const item of tailTerm.items) {
+        let sawPrereq = false;
+        let sawCredits = false;
+        let sawLabs = false;
+        let sawSummer = false;
+        let sawProjSeq = false;
+        let sawTraining = false;
+        for (let d = 0; d < finalLastIdx; d++) {
+          const blockers = checkMoveBlockers(item, d, finalLastIdx, {
+            maxCredits: termMaxCredits(terms[d]),
+            maxLabs: MAX_LABS
+          });
+          if (blockers.includes('prereq')) sawPrereq = true;
+          if (blockers.includes('credits')) sawCredits = true;
+          if (blockers.includes('labs')) sawLabs = true;
+          if (blockers.includes('summer')) sawSummer = true;
+          if (blockers.includes('project_seq')) sawProjSeq = true;
+          if (blockers.includes('training')) sawTraining = true;
         }
+        if (sawPrereq) reasonSet.add('متطلبات سابقة غير محققة في الفصول السابقة أو حد الساعات الأدنى');
+        if (sawCredits) reasonSet.add(`الوصول للحد الأقصى للساعات (${REG_MAX} عادي / ${SUMMER_MAX} صيفي)`);
+        if (sawLabs) reasonSet.add(`الوصول للحد الأقصى للمختبرات (${MAX_LABS} لاب شاملاً اللاب الضمني)`);
+        if (sawProjSeq) reasonSet.add('تتابع مشروعي التخرج (1 ثم 2 في الفصل العادي التالي)');
+        if (sawSummer) reasonSet.add('قيود الفصل الصيفي على بعض المواد');
+        if (sawTraining) reasonSet.add('عزل التدريب الميداني');
       }
-      if (prevRegIdx >= 0) {
-        const lastTerm = terms[lastNonTrainIdx];
-        const prevTerm = terms[prevRegIdx];
-        const combinedCredits = prevTerm.credits + lastTerm.credits;
-        const combinedLabs = termLabsCount(prevTerm) + termLabsCount(lastTerm);
-        const allValid = lastTerm.items.every((item) =>
-          canPlaceItemInTerm(item, prevRegIdx, lastNonTrainIdx, { maxCredits: 18, maxLabs: 3 })
-        );
-        if (combinedCredits <= 18 && combinedLabs <= 3 && allValid) {
-          for (const item of lastTerm.items) prevTerm.items.push(item);
-          recalcTermMeta(prevTerm);
-          terms.splice(lastNonTrainIdx, 1);
-        }
-      }
+      const itemNames = tailTerm.items.map((x) => `${x.label} (${x.credits}س)`).join('، ');
+      const reasonText = reasonSet.size > 0 ? [...reasonSet].join('، ') : 'قيود الجدول الزمني والمتطلبات';
+      tailWarning = `بقي فصل أخير قصير (${tailTerm.credits} س: ${itemNames}) وتعذّر دمجه في الفصول السابقة بسبب: ${reasonText}.`;
     }
 
     // Re-number labels cleanly
-    return terms.map((t, idx) => {
+    const result = terms.map((t, idx) => {
       const isGradPair = t.hasTraining && t.items.length === 2 && t.items.some((x) => x.id === PROJ2_ID);
       const isSoloTraining = t.hasTraining && t.items.length === 1;
       const suffix = isGradPair ? ' · فصل تخرج' : (isSoloTraining ? ' · تدريب ميداني' : '');
@@ -1702,6 +1842,33 @@
         label: `الفصل القادم #${idx + 1} · ${getTermDisplayLabel(t.termType)}${suffix}`
       };
     });
+    result.tailWarning = tailWarning;
+
+    // Render small explanatory warning below the roadmap note without touching other functions
+    if (typeof document !== 'undefined' && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const oldEl = document.getElementById('roadmap-tail-warning');
+        if (oldEl) oldEl.remove();
+        if (!tailWarning) return;
+        const section = document.querySelector('.roadmap-section');
+        if (!section) return;
+        const warnEl = document.createElement('p');
+        warnEl.id = 'roadmap-tail-warning';
+        warnEl.className = 'roadmap-note';
+        warnEl.setAttribute('role', 'note');
+        warnEl.style.marginTop = '8px';
+        warnEl.style.padding = '8px 12px';
+        warnEl.style.borderRadius = '8px';
+        warnEl.style.border = '1px solid rgba(245, 158, 11, 0.35)';
+        warnEl.style.background = 'rgba(245, 158, 11, 0.1)';
+        warnEl.style.color = '#92400e';
+        warnEl.style.fontSize = '0.84rem';
+        warnEl.textContent = `⚠️ ${tailWarning}`;
+        section.appendChild(warnEl);
+      });
+    }
+
+    return result;
   }
 
   // ---- Smart Alerts Evaluator ----
