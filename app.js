@@ -138,6 +138,31 @@
     return `يفتح ${n} مادة`;
   }
 
+  function isEngineeringDesignCourse(course) {
+    if (!course) return false;
+    const hay = `${course.name || ''} ${course.nameEn || ''}`;
+    return /التصميم\s*الهندسي|engineering\s*design/i.test(hay);
+  }
+
+  function hasImplicitLab(course) {
+    if (!course) return false;
+    const id = course.canonicalId || course.id || '';
+    if (id === '0936553') return true;
+    const hay = `${course.name || ''} ${course.nameEn || ''}`;
+    return /التصميم\s*الهندسي|engineering\s*design|محاكاة|simulation/i.test(hay);
+  }
+
+  function isExplicitLabCourse(course) {
+    if (!course || hasImplicitLab(course)) return false;
+    const hay = `${course.name || ''} ${course.nameEn || ''}`;
+    return course.credits === 1 || /مختبر|عملي|\blab\b/i.test(hay);
+  }
+
+  function getLabCount(course) {
+    if (hasImplicitLab(course) || isExplicitLabCourse(course)) return 1;
+    return 0;
+  }
+
   function getSuggestedYear(suggested) {
     const m = /^Y(\d)/.exec(suggested || '');
     return m ? Number(m[1]) : 1;
@@ -211,7 +236,9 @@
     CRITICAL_DEPTH.clear();
 
     for (const c of DATA.courses) {
-      COURSE_MAP.set(c.id, c);
+      // Pin "التصميم الهندسي" (Engineering Design) to Year 3 Semester 1 in index & ordering
+      const normalized = isEngineeringDesignCourse(c) ? { ...c, suggested: 'Y3S1' } : c;
+      COURSE_MAP.set(c.id, normalized);
       ID_TO_CANONICAL.set(c.id, c.id);
       if (Array.isArray(c.altIds)) {
         for (const alt of c.altIds) {
@@ -317,14 +344,19 @@
       if (Array.isArray(otherOv?.altIds)) otherOv.altIds.forEach((a) => allIds.add(a));
     }
     const displayId = ov.displayId || base.id;
+    const suggested = isEngineeringDesignCourse(base) ? 'Y3S1' : base.suggested;
     return {
       ...base,
+      suggested,
       canonicalId: base.id,
       displayId,
       credits: ov.credits ?? base.credits,
       minCredits: ov.minCredits ?? base.minCredits ?? 0,
       hasOverride: Object.keys(ov).length > 0,
-      otherIds: [...allIds].filter((x) => x !== displayId)
+      otherIds: [...allIds].filter((x) => x !== displayId),
+      hasImplicitLab: hasImplicitLab(base),
+      isExplicitLab: isExplicitLabCourse(base),
+      labCount: getLabCount(base)
     };
   }
 
@@ -807,6 +839,8 @@
     let currentCredits = 0; // credits within 165
     let remedialCredits = 0; // study load outside 165
     let hardCount = 0;
+    let labCount = 0; // counts explicit labs + implicit 0-credit labs (Engineering Design & Simulation)
+    const labCapThisSem = isSummer ? 1 : 2; // 1–2 labs max per regular semester
     let uniAdded = 0;
     let elecAdded = 0;
     let remCompAdded = 0;
@@ -822,6 +856,7 @@
         scheduledIds.add(eff.canonicalId);
         currentCredits += eff.credits;
         if (eff.difficulty >= hardThreshold) hardCount++;
+        labCount += getLabCount(eff);
       } else {
         const sm = getSupportMeta(it.type);
         if (!sm) continue;
@@ -893,7 +928,23 @@
       if (eff.canonicalId === '0907101' && pStatus.computerCleared) score += 30;
       if (eff.canonicalId === '0936302') score += 28;
       if (eff.canonicalId === '0916555') score += 32; // unlocks 0936553 simulation
-      if (eff.credits === 1 && (eff.prereqs || []).length > 0) score -= 4;
+      if (isEngineeringDesignCourse(eff)) score += 65; // pinned to Year 3 Semester 1 priority
+      else if (hasImplicitLab(eff)) score += 48; // place Simulation earlier instead of piling up at the end
+
+      // Lab distribution priority rules: pull available labs into earlier semesters
+      if (isExplicitLabCourse(eff)) {
+        const coreqs = (eff.coreqsOrPrereqs || []).map(canonicalizeId);
+        const prereqs = (eff.prereqs || []).map(canonicalizeId);
+        if (coreqs.length > 0 && coreqs.some((p) => !satisfied.has(p))) {
+          // Prefer deferring a coreq lab until the semester AFTER taking its theory course
+          score -= 40;
+        } else if (prereqs.length > 0 && prereqs.every((p) => satisfied.has(p))) {
+          // Higher priority to take a prereq lab right in the next semester before forgetting the theory
+          score += 36;
+        } else {
+          score += 24;
+        }
+      }
       return score;
     }
 
@@ -905,6 +956,7 @@
       if (remDown >= 5) return `عنق زجاجة — يفتح ${remDown} مادة لاحقة متبقية.`;
       if (remDown >= 2) return `أولوية مسار — ${formatCoursesWord(remDown)}.`;
       if (isBundledCoreq) return 'مُقترحة مع متطلبها المتزامن.';
+      if (hasImplicitLab(eff)) return 'تتضمن لاب ضمني (0 ساعة) بنفس الفصل — تُحتسب كلاب واحد ضمن حد المختبرات.';
       if (eff.difficulty >= hardThreshold) return 'مادة عالية الصعوبة — تم حصر الجدول بها وحدها.';
       return `متاحة حسب خطة ${TERM_LABELS[eff.suggested] || ''}.`;
     }
@@ -1084,9 +1136,11 @@
         const bundleNew = check.bundle.filter((b) => !scheduledIds.has(b.canonicalId));
         const bundleCredits = bundleNew.reduce((s, b) => s + b.credits, 0);
         const bundleHard = bundleNew.filter((b) => b.difficulty >= hardThreshold).length;
+        const bundleLabs = bundleNew.reduce((s, b) => s + getLabCount(b), 0);
 
         if (totalLoadCredits() + bundleCredits > majorCreditCeiling) continue;
         if (hardCount + bundleHard > target.maxHard) continue;
+        if (bundleLabs > 0 && labCount + bundleLabs > labCapThisSem) continue;
 
         for (let i = 0; i < bundleNew.length; i++) {
           const b = bundleNew[i];
@@ -1101,6 +1155,7 @@
           scheduledIds.add(b.canonicalId);
           currentCredits += b.credits;
           if (b.difficulty >= hardThreshold) hardCount++;
+          labCount += getLabCount(b);
         }
         addedSomething = true;
         break;
@@ -1178,6 +1233,8 @@
         const bundleNew = check.bundle.filter((b) => !scheduledIds.has(b.canonicalId));
         const bundleCredits = bundleNew.reduce((s, b) => s + b.credits, 0);
         const bundleHard = bundleNew.filter((b) => b.difficulty >= hardThreshold).length;
+        const bundleLabs = bundleNew.reduce((s, b) => s + getLabCount(b), 0);
+        if (bundleLabs > 0 && labCount + bundleLabs > labCapThisSem) continue;
         if (totalLoadCredits() + bundleCredits <= target.max && hardCount + bundleHard <= target.maxHard) {
           for (const b of bundleNew) {
             scheduled.push({
@@ -1191,6 +1248,7 @@
             scheduledIds.add(b.canonicalId);
             currentCredits += b.credits;
             if (b.difficulty >= hardThreshold) hardCount++;
+            labCount += getLabCount(b);
           }
           addedSomething = true;
           break;
@@ -1207,8 +1265,10 @@
         const bundleNew = check.bundle.filter((b) => !scheduledIds.has(b.canonicalId));
         const bundleCredits = bundleNew.reduce((s, b) => s + b.credits, 0);
         const bundleHard = bundleNew.filter((b) => b.difficulty >= hardThreshold).length;
+        const bundleLabs = bundleNew.reduce((s, b) => s + getLabCount(b), 0);
         if (totalLoadCredits() + bundleCredits > target.max) continue;
         if (hardCount + bundleHard > target.maxHard) continue;
+        if (bundleLabs > 0 && labCount + bundleLabs > labCapThisSem) continue;
         for (const b of bundleNew) {
           scheduled.push({
             type: 'course',
@@ -1221,6 +1281,7 @@
           scheduledIds.add(b.canonicalId);
           currentCredits += b.credits;
           if (b.difficulty >= hardThreshold) hardCount++;
+          labCount += getLabCount(b);
         }
         if (totalLoadCredits() >= target.min) break;
       }
@@ -1251,6 +1312,26 @@
       }
     }
 
+    // Safety deadlock guard: if nothing was scheduled at all and remaining eligible courses exist (e.g., only labs left)
+    if (scheduled.length === 0 && nonDeferrable.length > 0) {
+      for (const eff of nonDeferrable) {
+        if (scheduledIds.has(eff.canonicalId)) continue;
+        const check = canEnterWithCoreqs(eff);
+        if (!check.ok) continue;
+        const bundleNew = check.bundle.filter((b) => !scheduledIds.has(b.canonicalId));
+        const bundleCredits = bundleNew.reduce((s, b) => s + b.credits, 0);
+        if (totalLoadCredits() + bundleCredits > target.max) continue;
+        for (const b of bundleNew) {
+          scheduled.push({ type: 'course', id: b.canonicalId, uid: uid(), credits: b.credits, difficulty: b.difficulty, reason: buildReason(b) });
+          scheduledIds.add(b.canonicalId);
+          currentCredits += b.credits;
+          if (b.difficulty >= hardThreshold) hardCount++;
+          labCount += getLabCount(b);
+        }
+        if (labCount >= labCapThisSem || totalLoadCredits() >= target.min) break;
+      }
+    }
+
     const baselineIds = scheduled.filter((x) => x.type === 'course').map((x) => x.id);
     return {
       items: scheduled.map(({ type, id, uid: u, reason }) => (type === 'course' ? { type, id, uid: u, reason } : { type, uid: u, reason })),
@@ -1259,6 +1340,7 @@
       remedialCredits,
       totalLoad: totalLoadCredits(),
       hardCount,
+      labCount,
       target,
       projectedCredits
     };
@@ -1311,7 +1393,8 @@
     let startIdx = termCycle.indexOf(STATE.targetTerm);
     if (startIdx < 0) startIdx = 0;
 
-    for (let step = 0; step < 18; step++) {
+    // Safety cap of 16 semesters; calls the exact same generateRecommendation() engine on simCompleted
+    for (let step = 0; step < 16; step++) {
       const remCourses = DATA.courses.filter((c) => !simCompleted.has(c.id));
       const remUni = DATA.genericSlots.universityRequirement.count - simUniUsed;
       const remElec = DATA.genericSlots.majorElective.count - simElecUsed;
@@ -1362,6 +1445,8 @@
             credits: eff.credits,
             difficulty: eff.difficulty,
             regularSemOnly: Boolean(eff.regularSemOnly),
+            labCount: getLabCount(eff),
+            hasImplicitLab: hasImplicitLab(eff),
             prereqs: (eff.prereqs || []).map(canonicalizeId),
             coreqs: (eff.coreqsOrPrereqs || []).map(canonicalizeId)
           });
@@ -1397,8 +1482,8 @@
       });
     }
 
-    // Post-process: eliminate orphan <= 3–4 credit terms (never touch isolated training term!)
-    // Merge orphan generic/single courses into the closest comfortable regular semester without breaking prereqs or hard cap
+    // Post-process: eliminate orphan terms (never touch isolated training term!)
+    // Merge orphan terms (<= 4 credits, OR trailing final term < 9 credits) into a comfortable regular semester
     const maxMergeCap = Math.max(regCapMax, 18);
     function prereqSatisfiedBefore(item, targetIdx) {
       if (item.type !== 'course') return true;
@@ -1418,32 +1503,32 @@
       return true;
     }
 
-    for (let i = terms.length - 1; i >= 0; i--) {
+    function tryMergeOrphanTerm(i, allowThreeLabsForGrad) {
       const t = terms[i];
-      if (t.hasTraining || t.items.length === 0 || t.credits > 4) continue;
+      if (!t || t.hasTraining || t.items.length === 0) return false;
+      const maxLabsAllowed = allowThreeLabsForGrad ? 3 : 2;
+      const candidates = [];
+      for (let j = i - 1; j >= 0; j--) candidates.push(j);
+      for (let j = i + 1; j < terms.length; j++) candidates.push(j);
 
-      // Try to merge all items of this orphan term into an earlier or later suitable regular semester
-      let movedAll = true;
-      const remainingItems = [];
+      // Snapshot destinations so partial moves never corrupt state if allowThreeLabsForGrad needs full move
+      const planMoves = [];
+      const tempCredits = terms.map((x) => x.credits);
+      const tempLabs = terms.map((x) => x.items.reduce((s, it) => s + (it.labCount || 0), 0));
+      const tempHard = terms.map((x) => x.items.filter((it) => (it.difficulty || 0) >= hardThreshold).length);
+
       for (const item of t.items) {
-        let placed = false;
-        // Prefer nearest earlier regular semester first, then nearest later regular semester
-        const candidates = [];
-        for (let j = i - 1; j >= 0; j--) candidates.push(j);
-        for (let j = i + 1; j < terms.length; j++) candidates.push(j);
-
+        let placedIdx = -1;
         for (const j of candidates) {
           const dest = terms[j];
           if (dest.termType === 'summer') continue;
           if (dest.hasTraining) {
-            // Allow pairing Project 2 ONLY with Training in a regular semester
             if (!(item.id === PROJ2_ID && dest.items.length === 1 && dest.items[0].id === TRAINING_ID)) continue;
           }
-          if (dest.credits + item.credits > maxMergeCap) continue;
-          const destHard = dest.items.filter((x) => (x.difficulty || 0) >= hardThreshold).length;
-          if ((item.difficulty || 0) >= hardThreshold && destHard >= 1) continue;
+          if (tempCredits[j] + item.credits > maxMergeCap) continue;
+          if (!allowThreeLabsForGrad && (item.difficulty || 0) >= hardThreshold && tempHard[j] >= 1) continue;
+          if ((item.labCount || 0) > 0 && tempLabs[j] + item.labCount > maxLabsAllowed) continue;
           if (j < i && !prereqSatisfiedBefore(item, j)) continue;
-          // If moving forward (j > i), ensure no term between i and j depends on this item
           if (j > i && item.type === 'course') {
             let blockedByDep = false;
             for (let k = i + 1; k <= j; k++) {
@@ -1454,24 +1539,41 @@
             }
             if (blockedByDep) continue;
           }
-          dest.items.push(item);
-          dest.credits += item.credits;
-          if (item.id === PROJ1_ID || item.id === PROJ2_ID) dest.hasProject = true;
-          placed = true;
+          placedIdx = j;
           break;
         }
-        if (!placed) {
-          remainingItems.push(item);
-          movedAll = false;
-        }
+        if (placedIdx === -1) return false;
+        planMoves.push({ item, j: placedIdx });
+        tempCredits[placedIdx] += item.credits;
+        tempLabs[placedIdx] += (item.labCount || 0);
+        if ((item.difficulty || 0) >= hardThreshold) tempHard[placedIdx]++;
       }
 
-      if (movedAll) {
-        terms.splice(i, 1);
-      } else {
-        t.items = remainingItems;
-        t.credits = remainingItems.reduce((s, x) => s + x.credits, 0);
+      for (const mv of planMoves) {
+        const dest = terms[mv.j];
+        dest.items.push(mv.item);
+        dest.credits += mv.item.credits;
+        if (mv.item.id === PROJ1_ID || mv.item.id === PROJ2_ID) dest.hasProject = true;
       }
+      terms.splice(i, 1);
+      return true;
+    }
+
+    // Pass 1: merge tiny orphan terms (<= 4 credits) strictly respecting the 2-lab cap
+    for (let i = terms.length - 1; i >= 0; i--) {
+      if (terms[i].credits <= 4) {
+        tryMergeOrphanTerm(i, false);
+      }
+    }
+
+    // Pass 2: graduation exception — if the last non-training term is < 9 credits,
+    // fold it into the preceding regular semester (allowing up to 3 labs as a graduation exception)
+    for (let i = terms.length - 1; i >= 0; i--) {
+      if (terms[i].hasTraining) continue;
+      if (terms[i].credits < 9 && i > 0) {
+        tryMergeOrphanTerm(i, true);
+      }
+      break;
     }
 
     // Re-number labels cleanly
@@ -2389,7 +2491,8 @@
                 <div class="course-detail-badges">
                   <span class="diff-badge ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
                   ${isBN ? `<span class="badge badge-bottleneck">عنق زجاجة · يفتح ${remDown}</span>` : remDown > 0 && !isComp ? `<span class="badge badge-available">${formatCoursesWord(remDown)}</span>` : ''}
-                  ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
+                  ${eff.hasImplicitLab ? `<span class="badge badge-neutral">لاب ضمني (0 ساعة) بنفس الفصل</span>` : ''}
+        ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
                   ${eff.regularSemOnly ? `<span class="badge badge-danger">فصل عادي فقط</span>` : `<span class="badge badge-neutral">عادي / صيفي</span>`}
                   ${altNote}
                 </div>
@@ -2457,6 +2560,7 @@
             <span>${formatCreditsWord(eff.credits)}</span>
             <span class="subline-dot">·</span>
             <span class="diff-inline ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
+            ${eff.hasImplicitLab ? `<span class="subline-dot">·</span><span class="badge badge-neutral">لاب ضمني (0 ساعة)</span>` : ''}
             ${singleBadge ? `<span class="bank-inline-badge">${singleBadge}</span>` : ''}
           </div>
           ${isLocked && elig.reasons[0] ? `<p class="plan-item-reason">🔒 ${escapeHtml(elig.reasons[0])}</p>` : ''}
@@ -2720,7 +2824,7 @@
           <div class="plan-item-card plan-item-compact ${isHard ? 'is-hard' : ''} ${eff.deferrable ? 'is-deferrable' : ''} ${STATE.transferMode && isBN ? 'transfer-highlight' : ''}" draggable="true" data-drag-kind="planned" data-uid="${escapeHtml(it.uid)}" data-id="${escapeHtml(eff.canonicalId)}">
             <div class="plan-item-main">
               <div class="plan-item-title-row">
-                <h4 class="plan-item-title">${escapeHtml(eff.name)}</h4>
+                <h4 class="plan-item-title">${escapeHtml(eff.name)}${eff.hasImplicitLab ? ` <small class="muted-text" style="font-weight:600; font-size:0.78em;">(لاب ضمني 0 س)</small>` : ''}</h4>
                 ${singleBadge}
               </div>
               <div class="plan-item-subline">
@@ -2780,7 +2884,7 @@
               <ul class="roadmap-sem-list">
                 ${t.items.map((x) => `
                   <li>
-                    <span>${escapeHtml(x.label)}</span>
+                    <span>${escapeHtml(x.label)}${x.hasImplicitLab ? ` <small class="muted-text">(لاب ضمني 0 س)</small>` : ''}</span>
                     <span class="ltr-num muted-text">${x.credits}س</span>
                   </li>
                 `).join('')}
@@ -3128,7 +3232,7 @@
     const searchQ = UI.treeSearch.trim().toLowerCase();
 
     const colsHtml = TERM_ORDER.map((termKey) => {
-      const coursesInTerm = DATA.courses.filter((c) => c.suggested === termKey);
+      const coursesInTerm = DATA.courses.filter((c) => (getEffectiveCourse(c.id)?.suggested || c.suggested) === termKey);
       let extraNodeHtml = '';
       if (termKey === 'Y1S1' && pStatus.needsComputerRemedial && !pStatus.computerCleared) {
         const isRemSel = selected === '1932099';
@@ -3286,6 +3390,7 @@
         <span class="badge badge-neutral">${formatCreditsWord(eff.credits)}</span>
         <span class="diff-badge ${diff.cls}">صعوبة <span class="ltr-num">${eff.difficulty}/5</span></span>
         <span class="badge badge-neutral">${TERM_LABELS[eff.suggested] || ''}</span>
+        ${eff.hasImplicitLab ? `<span class="badge badge-neutral">لاب ضمني (0 ساعة) بنفس الفصل</span>` : ''}
         ${eff.deferrable ? `<span class="badge badge-defer">قابلة للتأجيل</span>` : ''}
         ${eff.regularSemOnly ? `<span class="badge badge-danger">عادي فقط</span>` : ''}
       </div>
