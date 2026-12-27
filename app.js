@@ -1482,9 +1482,19 @@
       });
     }
 
-    // Post-process: eliminate orphan terms (never touch isolated training term!)
-    // Merge orphan terms (<= 4 credits, OR trailing final term < 9 credits) into a comfortable regular semester
+    // ---- Global Rebalancing Pass (treats all roadmap semesters as one unit) ----
     const maxMergeCap = Math.max(regCapMax, 18);
+
+    function termLabsCount(term) {
+      return term.items.reduce((s, x) => s + (x.labCount || 0), 0);
+    }
+
+    function recalcTermMeta(term) {
+      term.credits = term.items.reduce((s, x) => s + (x.credits || 0), 0);
+      term.hasTraining = term.items.some((x) => x.id === TRAINING_ID);
+      term.hasProject = term.items.some((x) => x.id === PROJ1_ID || x.id === PROJ2_ID);
+    }
+
     function prereqSatisfiedBefore(item, targetIdx) {
       if (item.type !== 'course') return true;
       const doneBefore = new Set([...STATE.completedIds, ...STATE.inProgressIds]);
@@ -1503,77 +1513,182 @@
       return true;
     }
 
-    function tryMergeOrphanTerm(i, allowThreeLabsForGrad) {
-      const t = terms[i];
-      if (!t || t.hasTraining || t.items.length === 0) return false;
-      const maxLabsAllowed = allowThreeLabsForGrad ? 3 : 2;
-      const candidates = [];
-      for (let j = i - 1; j >= 0; j--) candidates.push(j);
-      for (let j = i + 1; j < terms.length; j++) candidates.push(j);
-
-      // Snapshot destinations so partial moves never corrupt state if allowThreeLabsForGrad needs full move
-      const planMoves = [];
-      const tempCredits = terms.map((x) => x.credits);
-      const tempLabs = terms.map((x) => x.items.reduce((s, it) => s + (it.labCount || 0), 0));
-      const tempHard = terms.map((x) => x.items.filter((it) => (it.difficulty || 0) >= hardThreshold).length);
-
-      for (const item of t.items) {
-        let placedIdx = -1;
-        for (const j of candidates) {
-          const dest = terms[j];
-          if (dest.termType === 'summer') continue;
-          if (dest.hasTraining) {
-            if (!(item.id === PROJ2_ID && dest.items.length === 1 && dest.items[0].id === TRAINING_ID)) continue;
-          }
-          if (tempCredits[j] + item.credits > maxMergeCap) continue;
-          if (!allowThreeLabsForGrad && (item.difficulty || 0) >= hardThreshold && tempHard[j] >= 1) continue;
-          if ((item.labCount || 0) > 0 && tempLabs[j] + item.labCount > maxLabsAllowed) continue;
-          if (j < i && !prereqSatisfiedBefore(item, j)) continue;
-          if (j > i && item.type === 'course') {
-            let blockedByDep = false;
-            for (let k = i + 1; k <= j; k++) {
-              if (terms[k].items.some((x) => x.type === 'course' && ((x.prereqs || []).includes(item.id) || (x.coreqs || []).includes(item.id)))) {
-                blockedByDep = true;
-                break;
-              }
-            }
-            if (blockedByDep) continue;
-          }
-          placedIdx = j;
-          break;
+    function hasDownstreamInRange(item, fromExclusive, toInclusive) {
+      if (item.type !== 'course') return false;
+      for (let k = fromExclusive + 1; k <= toInclusive; k++) {
+        if (!terms[k]) continue;
+        if (terms[k].items.some((x) => x.type === 'course' && ((x.prereqs || []).includes(item.id) || (x.coreqs || []).includes(item.id)))) {
+          return true;
         }
-        if (placedIdx === -1) return false;
-        planMoves.push({ item, j: placedIdx });
-        tempCredits[placedIdx] += item.credits;
-        tempLabs[placedIdx] += (item.labCount || 0);
-        if ((item.difficulty || 0) >= hardThreshold) tempHard[placedIdx]++;
+      }
+      return false;
+    }
+
+    function findTermIdxOfCourse(courseId) {
+      return terms.findIndex((t) => t.items.some((x) => x.type === 'course' && x.id === courseId));
+    }
+
+    function isFlexibleCourse(item, termIdx) {
+      if (!item) return false;
+      if (item.id === PROJ1_ID || item.id === PROJ2_ID || item.id === TRAINING_ID) return false;
+      if (item.type === 'uni' || item.type === 'elec' || item.type === 'rem_ar' || item.type === 'rem_en') return true;
+      if (item.type !== 'course') return false;
+      return !hasDownstreamInRange(item, termIdx, terms.length - 1);
+    }
+
+    function isOrphanTrailingRegularTerm(term) {
+      if (!term || term.hasTraining || term.termType === 'summer' || term.items.length === 0) return false;
+      const onlyOneOrTwoLabs = term.items.length <= 2 && term.items.every((x) => (x.labCount || 0) > 0);
+      return term.credits < 6 || onlyOneOrTwoLabs;
+    }
+
+    function canPlaceItemInTerm(item, destIdx, srcIdx, opts = {}) {
+      const dest = terms[destIdx];
+      if (!dest) return false;
+      const maxCredits = opts.maxCredits ?? regCapMax;
+      const maxLabs = opts.maxLabs ?? 2;
+      const ignoreCredits = Boolean(opts.ignoreCredits);
+      const removedCredits = opts.removedCredits ?? 0;
+      const removedLabs = opts.removedLabs ?? 0;
+
+      if (dest.termType === 'summer') return false;
+      if (item.regularSemOnly && dest.termType === 'summer') return false;
+      if (dest.hasTraining) {
+        if (!(item.id === PROJ2_ID && dest.items.length === 1 && dest.items[0].id === TRAINING_ID)) return false;
       }
 
-      for (const mv of planMoves) {
-        const dest = terms[mv.j];
-        dest.items.push(mv.item);
-        dest.credits += mv.item.credits;
-        if (mv.item.id === PROJ1_ID || mv.item.id === PROJ2_ID) dest.hasProject = true;
+      // Preserve Project 1 -> Project 2 order across regular terms
+      if (item.id === PROJ1_ID) {
+        const p2Idx = findTermIdxOfCourse(PROJ2_ID);
+        if (p2Idx !== -1 && destIdx >= p2Idx) return false;
       }
-      terms.splice(i, 1);
+      if (item.id === PROJ2_ID) {
+        const p1Idx = findTermIdxOfCourse(PROJ1_ID);
+        if (p1Idx !== -1 && destIdx <= p1Idx) return false;
+      }
+
+      if (!ignoreCredits && dest.credits - removedCredits + item.credits > maxCredits) return false;
+      const nextLabs = termLabsCount(dest) - removedLabs + (item.labCount || 0);
+      if ((item.labCount || 0) > 0 && nextLabs > maxLabs) return false;
+
+      if (destIdx < srcIdx && !prereqSatisfiedBefore(item, destIdx)) return false;
+      if (destIdx > srcIdx && hasDownstreamInRange(item, srcIdx, destIdx)) return false;
       return true;
     }
 
-    // Pass 1: merge tiny orphan terms (<= 4 credits) strictly respecting the 2-lab cap
-    for (let i = terms.length - 1; i >= 0; i--) {
-      if (terms[i].credits <= 4) {
-        tryMergeOrphanTerm(i, false);
+    // Step 1: Direct move from trailing orphan regular term to the OLDEST eligible previous regular term
+    let safety = 0;
+    while (safety++ < 12) {
+      let lastRegIdx = -1;
+      for (let i = terms.length - 1; i >= 0; i--) {
+        if (!terms[i].hasTraining && terms[i].termType !== 'summer' && terms[i].items.length > 0) {
+          lastRegIdx = i;
+          break;
+        }
       }
+      if (lastRegIdx <= 0 || !isOrphanTrailingRegularTerm(terms[lastRegIdx])) break;
+
+      const src = terms[lastRegIdx];
+      let movedAny = false;
+      for (let m = src.items.length - 1; m >= 0; m--) {
+        const item = src.items[m];
+        for (let j = 0; j < lastRegIdx; j++) {
+          if (canPlaceItemInTerm(item, j, lastRegIdx, { maxCredits: regCapMax, maxLabs: 2 })) {
+            terms[j].items.push(item);
+            src.items.splice(m, 1);
+            recalcTermMeta(terms[j]);
+            recalcTermMeta(src);
+            movedAny = true;
+            break;
+          }
+        }
+      }
+      if (!movedAny) break;
     }
 
-    // Pass 2: graduation exception — if the last non-training term is < 9 credits,
-    // fold it into the preceding regular semester (allowing up to 3 labs as a graduation exception)
-    for (let i = terms.length - 1; i >= 0; i--) {
-      if (terms[i].hasTraining) continue;
-      if (terms[i].credits < 9 && i > 0) {
-        tryMergeOrphanTerm(i, true);
+    // Step 2: Swap pass when direct move is blocked by full credit cap in earlier terms
+    for (let s = 0; s < 12; s++) {
+      let lastRegIdx = -1;
+      for (let i = terms.length - 1; i >= 0; i--) {
+        if (!terms[i].hasTraining && terms[i].termType !== 'summer' && terms[i].items.length > 0) {
+          lastRegIdx = i;
+          break;
+        }
       }
-      break;
+      if (lastRegIdx <= 0 || !isOrphanTrailingRegularTerm(terms[lastRegIdx])) break;
+
+      const src = terms[lastRegIdx];
+      let swappedAny = false;
+      for (let m = src.items.length - 1; m >= 0 && !swappedAny; m--) {
+        const item = src.items[m];
+        for (let j = 0; j < lastRegIdx && !swappedAny; j++) {
+          const prevTerm = terms[j];
+          if (prevTerm.termType === 'summer' || prevTerm.hasTraining) continue;
+          if (!canPlaceItemInTerm(item, j, lastRegIdx, { ignoreCredits: true, maxLabs: 2 })) continue;
+
+          // Find a flexible item inside prevTerm that can move to another later regular term (prefer < lastRegIdx)
+          for (let f = 0; f < prevTerm.items.length && !swappedAny; f++) {
+            const flex = prevTerm.items[f];
+            if (!isFlexibleCourse(flex, j)) continue;
+            if (prevTerm.credits - flex.credits + item.credits > maxMergeCap) continue;
+            const prevLabsAfter = termLabsCount(prevTerm) - (flex.labCount || 0) + (item.labCount || 0);
+            if ((item.labCount || 0) > 0 && prevLabsAfter > 2) continue;
+
+            // Search later regular terms excluding src (so the trailing orphan term gets emptied)
+            for (let k = j + 1; k < terms.length; k++) {
+              if (k === lastRegIdx) continue;
+              if (canPlaceItemInTerm(flex, k, j, { maxCredits: maxMergeCap, maxLabs: 2 })) {
+                terms[k].items.push(flex);
+                prevTerm.items.splice(f, 1);
+                prevTerm.items.push(item);
+                src.items.splice(m, 1);
+                recalcTermMeta(terms[k]);
+                recalcTermMeta(prevTerm);
+                recalcTermMeta(src);
+                swappedAny = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (!swappedAny) break;
+    }
+
+    // Step 3: Final cleanup — remove empty terms & merge final < 6 credit term into preceding regular term (<= 18 cr, up to 3 labs)
+    for (let i = terms.length - 1; i >= 0; i--) {
+      if (terms[i].items.length === 0) terms.splice(i, 1);
+    }
+
+    let lastNonTrainIdx = -1;
+    for (let i = terms.length - 1; i >= 0; i--) {
+      if (!terms[i].hasTraining) {
+        lastNonTrainIdx = i;
+        break;
+      }
+    }
+    if (lastNonTrainIdx > 0 && terms[lastNonTrainIdx].termType !== 'summer' && terms[lastNonTrainIdx].credits < 6) {
+      let prevRegIdx = -1;
+      for (let j = lastNonTrainIdx - 1; j >= 0; j--) {
+        if (!terms[j].hasTraining && terms[j].termType !== 'summer') {
+          prevRegIdx = j;
+          break;
+        }
+      }
+      if (prevRegIdx >= 0) {
+        const lastTerm = terms[lastNonTrainIdx];
+        const prevTerm = terms[prevRegIdx];
+        const combinedCredits = prevTerm.credits + lastTerm.credits;
+        const combinedLabs = termLabsCount(prevTerm) + termLabsCount(lastTerm);
+        const allValid = lastTerm.items.every((item) =>
+          canPlaceItemInTerm(item, prevRegIdx, lastNonTrainIdx, { maxCredits: 18, maxLabs: 3 })
+        );
+        if (combinedCredits <= 18 && combinedLabs <= 3 && allValid) {
+          for (const item of lastTerm.items) prevTerm.items.push(item);
+          recalcTermMeta(prevTerm);
+          terms.splice(lastNonTrainIdx, 1);
+        }
+      }
     }
 
     // Re-number labels cleanly
